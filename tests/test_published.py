@@ -295,6 +295,22 @@ def test_every_run_of_eyemost_scores_the_reported_classes(cfg):
         build_model(apply_overrides(cfg, {"model.fusion": "eyemost"}), {"fundus": 8, "oct": 8})
 
 
+def test_eyemost_total_by_hand():
+    """Eqs. 13 to 17 for two labelled pairs, without the cross-entropy of the fused answer and the ranking."""
+    g = torch.Generator().manual_seed(0)
+    nig = [(torch.randn(2, 3, generator=g), *(torch.rand(2, 3, generator=g) + low for low in (0.1, 1.05, 0.2))) for _ in range(2)]
+    single = [student_t(*x) for x in nig]
+    fused = fuse_students(*single)
+    prob = [x[0].softmax(-1) for x in (*single, fused)]
+    y, yes = torch.tensor([[1.0, 0, 0], [0, 1.0, 0]]), torch.ones(2, dtype=torch.bool)
+    loss = model_of("eyemost_no_ranking").train()._loss(y > 0, torch.ones(2), torch.stack([yes, yes], 1), yes, nig, fused, prob)
+    nll = lambda x: -StudentT(x[2], x[0], x[1].sqrt()).log_prob(y).mean()
+    expected = nll(fused)
+    for (_, delta, alpha, beta), x, p in zip(nig, single, prob):
+        expected = expected + nll(x) + 0.01 * (-(y * p.log()).sum(-1) * (alpha + delta + 1 / beta).mean(-1)).mean()
+    assert torch.allclose(loss, expected, atol=1e-5)
+
+
 def test_prototype_similarity_and_choice():
     proxies = ClassProxies(3, 8, samples=2000, top=200, seed=0).eval()
     with torch.no_grad():
@@ -364,6 +380,38 @@ def pairs_of(kind):
     return model, batch, rows_of_tokens(model.encode(batch), torch.arange(4))
 
 
+def own_losses(kind, t="dme"):
+    """The model, its answers, its own losses before the scale, and the labels of the eyes with each image and with both."""
+    model, batch, _ = pairs_of(kind)
+    ask = model.network[t] if kind == "edrl" else lambda key, part, on: (model.teacher if key == "both" else model.student)[t](part, on)
+    _, results = model.answer_by_rows(t, model.encode(batch), batch, ask)
+    usable = model.usable(t, batch)
+    return model, results, model._losses(t, batch[t], usable, results), [batch[t][usable[:, m]] for m in (0, 1)], batch[t][usable.all(1)]
+
+
+def test_imdr_own_losses_by_hand():
+    model, results, losses, y_one, y_pair = own_losses("imdr")
+    both = results["both"]
+    assert torch.allclose(losses["imdr_divergence"], 0.01 * (model.teacher["dme"].divergence() + model.student["dme"].divergence()))
+    bound = model.shared_images["dme"].bound(both["shared"], torch.cat(both["images"], -1)) + model.between_images["dme"].bound(*both["images"])
+    assert torch.allclose(losses["imdr_mi"], 0.001 * bound)
+    proxy = 0.5 * sum(prototype_loss(both["similarity"][m], None, y_pair) + prototype_loss(results[m]["similarity"][m], None, y_one[m]) for m in (0, 1))
+    assert torch.allclose(losses["imdr_proxy"], proxy)
+
+
+def test_imdr_joint_point_is_the_product_with_the_prior():
+    model, _, tokens = pairs_of("imdr")
+    network, seen = model.eval().teacher["dr"], []
+    for m in (0, 1):
+        network.mean[m].register_forward_hook(lambda module, inputs, output: seen.append(output))
+        network.log_var[m].register_forward_hook(lambda module, inputs, output: seen.append(output))
+    network.qkv.register_forward_pre_hook(lambda module, inputs: seen.append(inputs[0]))
+    with torch.no_grad():
+        network(tokens, (True, True))
+    (v0, m0, v1, m1), joint = seen[:4], seen[4][:, 0]
+    assert torch.allclose(joint, (m0 / v0.exp() + m1 / v1.exp()) / (1 + 1 / v0.exp() + 1 / v1.exp()), atol=1e-5)  # Eq. 14 with N(0, 1)
+
+
 def test_imdr_shared_feature_starts_with_equal_shares():
     """A query that prefers nothing gives the fused sample and each image the same weight."""
     model, _, tokens = pairs_of("imdr")
@@ -424,6 +472,36 @@ def test_own_losses_are_scaled_by_the_part_of_the_answers_from_both_images(kind)
     assert torch.allclose(objective.label_losses(model(batch), batch, 1.0)["dr"], scaled["first_dr"] / 2.0)
 
 
+@pytest.mark.parametrize("kind", ["imdr", "edrl"])
+def test_a_training_step_scales_the_own_losses(kind, monkeypatch):
+    """Without a share of the pairs, only the loss that teaches the two estimators may remain."""
+    batch = without_last_token(token_batch())
+    assert any(v != 0 for name, v in model_of(kind).train()(batch).losses.items() if not name.startswith("imdr_mi_fit"))
+    monkeypatch.setattr("models.published.pair_share", lambda *_: torch.tensor(0.0))
+    assert all(v == 0 for name, v in model_of(kind).train()(batch).losses.items() if not name.startswith("imdr_mi_fit"))
+
+
+def test_edrl_own_losses_by_hand():
+    model, results, losses, y_one, _ = own_losses("edrl")
+    points, both = model.network["dme"].points, results["both"]
+    assert torch.allclose(losses["edrl_divergence"], 0.01 * (points[0].divergence() + points[1].divergence()))
+    matching = sum(prototype_loss(results[m]["similarity"][m], results[m]["across"][m], y_one[m]) for m in (0, 1))
+    assert torch.allclose(losses["edrl_matching"], 0.3 * matching)
+    assert torch.allclose(losses["edrl_correlation"], 0.001 * correlation_loss(both["common"], both["unique"]))
+
+
+def test_edrl_joint_point_is_the_product_of_the_two():
+    model, _, tokens = pairs_of("edrl")
+    network, seen, draws = model.eval().network["dr"], [], []
+    network.guide_common.register_forward_pre_hook(lambda module, inputs: seen.append(inputs[0]))
+    for points in network.points:
+        points.draw = lambda chosen, draw=points.draw: draws.append(draw(chosen)) or draws[-1]
+    with torch.no_grad():
+        network("both", tokens, (True, True))
+    (m0, s0, _), (m1, s1, _) = draws
+    assert torch.allclose(seen[0], (m0 / s0**2 + m1 / s1**2) / (1 / s0**2 + 1 / s1**2), atol=1e-4)
+
+
 def test_edrl_both_branches_answer_with_the_point_of_one_class():
     model, _, tokens = pairs_of("edrl")
     network, asked = model.eval().network["dr"], []
@@ -436,7 +514,8 @@ def test_edrl_both_branches_answer_with_the_point_of_one_class():
         assert len(asked) == 2 and all((chosen == 2).all() for chosen in asked)  # the photograph alone would choose class 1
         for m, on in enumerate(((True, False), (False, True))):
             one = network(m, tokens, on)
-            assert len(one["common"]) == len(one["unique"]) == 2 and (one["common"][1 - m].abs().sum(-1) > 0).all()
+            assert len(one["common"]) == len(one["unique"]) == 2
+            assert all((one[part][1 - m].abs().sum(-1) > 0).all() for part in ("common", "unique"))  # also for the missing image
 
 
 def test_edrl_statistics_belong_to_the_images_shown():
@@ -457,6 +536,23 @@ def test_edrl_self_distillation_teaches_both_answers():
     x, y = torch.randn(8, 5, requires_grad=True), torch.randn(8, 5, requires_grad=True)
     a, b = torch.autograd.grad(multi_kernel_mmd(x, y), (x, y))
     assert abs((x * a).sum() + (y * b).sum()) < 1e-5 < a.abs().sum()  # longer features do not lower the discrepancy
+
+
+def test_edrl_discrepancy_alone_teaches_both_features(monkeypatch):
+    """The logits follow from the features, so the divergence of the logits would hide a fixed target of the discrepancy."""
+    monkeypatch.setattr("models.published.js_logits", lambda a, b: a.new_zeros(()))
+    _, results, losses, _, _ = own_losses("edrl")
+    for answer in (results["both"], results[0]):
+        assert torch.autograd.grad(losses["edrl_distil_0"], answer["features"], retain_graph=True)[0].abs().sum() > 0
+
+
+def test_edrl_correlation_by_hand():
+    a, b, c, d = torch.randn(4, 50, 3, generator=torch.Generator().manual_seed(0))
+    cross = lambda x, y: torch.corrcoef(torch.cat([x, y], 1).T)[:3, 3:]
+    expected = 0.0
+    for matrix, aim in ((cross(a, b), 1.0), (cross(c, d), 0.0)):
+        expected += 0.5 * sum((matrix[i, j] - aim) ** 2 if i == j else 0.0051 * matrix[i, j] ** 2 for i in range(3) for j in range(3))
+    assert torch.allclose(correlation_loss([a, b], [c, d]), expected, atol=1e-5)
 
 
 def test_edrl_correlation_and_discrepancy():

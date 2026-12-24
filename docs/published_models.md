@@ -157,3 +157,13 @@ At 20:02 a log that was not filtered properly showed the test scores of 13 finis
 patients). Two of its 30 runs and the last part of the review were still open, so this broke the rule not to read results before the end.
 The settings of FOCUS were fixed before its first run and have not been changed since. No score of EyeMoSt+, IMDR or EDRL had been seen,
 and all corrections described above were made before 20:02.
+
+### Corrections of this description, 2026-12-24, 20:30 (no change of a setting or of the code)
+
+- FOCUS: only its InfoNCE loss sees all 48 eyes of a batch. CMD compares the 16 pairs, like the losses of IMDR and EDRL that compare eyes.
+- EDRL: for the joint point, the released code draws nothing and adds the variance to the mean.
+- IMDR: the loss that teaches the two estimators of the mutual information is not scaled, and it needs no scale, because it reaches only
+  these estimators. The weight of the bound, 0.001, has no published source: the paper leaves it open, and in the released code this
+  number belongs to the loss of the estimators.
+- EyeMoSt+: delta and alpha are at most 20 and beta is at least 0.2, the defaults of the released training script. Its own losses are also
+  divided by 0.5, the published weight of the cross-entropy of its fused answer.
