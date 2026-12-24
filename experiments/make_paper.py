@@ -62,16 +62,25 @@ def copy_results(results: Path, paper: Path) -> list[str]:
     return names
 
 
+def in_place(path: Path, folder: Path) -> str:
+    """The file with everything it inputs, in the order of the pages and without comments."""
+    text = without_comments(path.read_text(encoding="utf-8")) if path.exists() else ""
+    return INPUT.sub(lambda m: in_place(input_file(folder, m.group(1)), folder), text)
+
+
 def write_supplement(names: list[str], paper: Path) -> None:
-    """List the tables that the text does not show itself, and give their numbers to the references in the text."""
+    """List the tables that the text does not show itself, and give the numbers of the supplement to the references in the text."""
     head = "% Written by experiments/make_paper.py\n"
     for file in (SUPPLEMENT, NUMBERS):
         (paper / file).write_text(head, encoding="utf-8")
     shown = {n for text in sources(paper / "main.tex", paper).values() if text for n in re.findall(r"\\input\{tables/([^}]+)\}", text)}
     rest = [n for n in names if n not in shown]
     (paper / SUPPLEMENT).write_text(head + "".join(f"\\input{{tables/{n}}}\n" for n in rest), encoding="utf-8")
-    labels = (f"\\newlabel{{tab:{n}}}{{{{S{i}}}{{1}}{{}}{{}}{{}}}}\n" for i, n in enumerate(rest, 1))
-    (paper / NUMBERS).write_text(head + "".join(labels), encoding="utf-8")
+    count, lines = Counter(), []
+    for kind, name in re.findall(r"\\label\{(tab|fig|note|alg):([^}]+)\}", in_place(paper / "supplement.tex", paper)):
+        count[kind] += 1  # every kind has its own numbers: Table S1, Fig. S1, Section S1, Algorithm S1
+        lines.append(f"\\newlabel{{{kind}:{name}}}{{{{S{count[kind]}}}{{1}}{{}}{{}}{{}}}}\n")
+    (paper / NUMBERS).write_text(head + "".join(lines), encoding="utf-8")
 
 
 def check_file(name: Path, text: str, paper: Path) -> list[str]:

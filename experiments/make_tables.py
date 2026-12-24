@@ -47,7 +47,7 @@ NAMES = {
     "mechanism_no_distillation": "No distillation", "mechanism_confidence_weighted_distillation": "Confidence-weighted distillation",
     "balance_uncertainty": "Uncertainty weighting", "balance_gradnorm": "Gradient normalization", "balance_pcgrad": "Projection of conflicting gradients",
     "single_task_dr": "DR task only in stage 3", "single_task_dme": "DME task only in stage 3",
-    "efficiency_pairs_only_100": "Paired eyes only in stage 3", "efficiency_no_pairing_100": "Same eyes, pairing hidden",
+    "efficiency_pairs_only_100": "RetinaHMF-Net, pairs only", "efficiency_no_pairing_100": "RetinaHMF-Net, pairing hidden",
     "efficiency_primary_pairs_100": "Pairs of the primary population only",
     "efficiency_product_0": "Product of experts, no paired training eyes", "efficiency_concat_0": "Concatenation, no paired training eyes",
     "efficiency_transformer_0": "Transformer, no paired training eyes",
@@ -95,12 +95,12 @@ VIEW_NAMES = {"dr_five": "DR, 5 grades", "dme_binary": "DME", "oct_four": "DME, 
 INTERVAL = re.compile(r"([-+]?[\d.]+) (\[[^\]]*\])")
 MINUS, RANGE = re.compile(r"(?<![\w.)\]])-(?=\d)"), re.compile(r"(?<=\d)-(?=\d)")  # -0.5 and 1-3
 PAGE_ROWS, STACKED_ROWS, LAST_ROWS = 40, 15, 4  # longer tables run over several pages, and their last rows stay together; the second limit is for rows with their intervals below
-IN_TEXT = {"02_datasets", "04_all_methods", "07_ablation", "09_external"}  # these stay in one piece, because the pages of the text are higher
-LONG_TEXT = 52  # characters from which on the text of a column wraps
+IN_TEXT = {"02_datasets"}  # this table stays in one piece, because the pages of the text are higher
+LONG_TEXT = 58  # characters from which on the text of a column wraps
 WIDE, LONG_NAME, LONG_CELL = 120, 13, 26  # a table of so many characters is crowded; a column name or a cell of so many takes two lines
 LABEL_NAMES = {  # label sets by the name that their dataset uses, in the order of the classes
     "dr": {"0": "0", "1": "1", "1|2|3": "1-3", "2": "2", "3": "3", "4": "4"},
-    "dme": {"0": "normal", "0|3|4": "no DME", "1": "center spared", "2": "involved", "1|2": "DME", "3": "CNV", "4": "drusen"},
+    "dme": {"0": "normal", "0|3|4": "no DME", "1": "spared", "2": "involved", "1|2": "DME", "3": "CNV", "4": "drusen"},
 }
 SET_NAMES = {
     "ddr": "DDR", "idrid": "IDRiD", "deepdrid": "DeepDRiD", "kermany": "OCT2017", "mmrdr_oct": "MMRDR (OCT)", "octdl": "OCTDL",
@@ -157,10 +157,21 @@ def backbone_name(timm_name: str) -> str:
     return next((name for start, name in BACKBONES.items() if timm_name.startswith(start)), timm_name)
 
 
+def rounded(value: float, digits: int, sign: str = "") -> str:
+    """The number as text; a value that rounds to zero has no sign."""
+    text = f"{value:{sign}.{digits}f}"
+    return text if float(text) else text.lstrip("+-")
+
+
+def change(row: pd.Series, digits: int = 3) -> str:
+    """A difference with its sign and its interval."""
+    return f"{rounded(row['difference'], digits, '+')} [{rounded(row['low'], digits)}, {rounded(row['high'], digits)}]"
+
+
 def interval(row: pd.Series, digits: int = 3) -> str:
     """Value and interval; the ECE has none, see evaluation/results.summarise."""
-    value = f"{row['estimate']:.{digits}f}"
-    return value if pd.isna(row["low"]) else f"{value} [{row['low']:.{digits}f}, {row['high']:.{digits}f}]"
+    value = rounded(row["estimate"], digits)
+    return value if pd.isna(row["low"]) else f"{value} [{rounded(row['low'], digits)}, {rounded(row['high'], digits)}]"
 
 
 def p_text(p: float) -> str:
@@ -213,7 +224,7 @@ class Results:
         if hit.empty:
             return "", ""
         r = hit.iloc[0]
-        return f"{r['difference']:+.3f} [{r['low']:+.3f}, {r['high']:+.3f}]", p_text(r["p_holm"])
+        return change(r), p_text(r["p_holm"])
 
 
 def performance(r: Results, runs: list[str], task: str, metrics: list[str], population: str = "primary") -> pd.DataFrame:
@@ -281,7 +292,7 @@ def contrasts(r: Results, family: str) -> pd.DataFrame:
     return pd.DataFrame([
         {"First": words(x["a"], x["condition_a"]), "Second": words(x["b"], x["condition_b"]), "Task": TASKS[x["task"]],
          "Metric": METRIC_NAMES[x["metric"]] + (", uncalibrated" if x["condition_a"] == UNCALIBRATED else ""),
-         "Advantage of the first": f"{x['difference']:+.3f} [{x['low']:+.3f}, {x['high']:+.3f}]", "p (Holm)": p_text(x["p_holm"])}
+         "Advantage of the first": change(x), "p (Holm)": p_text(x["p_holm"])}
         for _, x in rows.iterrows()
     ])
 
@@ -356,7 +367,8 @@ def dataset_table(cfg: dict) -> pd.DataFrame:
                 counts = {step: "/".join(str((labels == key).sum()) for key in names) for step, labels in inside.groupby("step")[task]}
                 rows.append(empty | {"Labels": title + "/".join(names.values())} | counts | ({"Stage 3": "other folds"} if (inside["split"] == "cv").all() else {}))
         if outside:
-            rows.append(empty | {"Labels": "out of scope", "Test": str(outside)})
+            others = "" if dataset in WITHOUT_PATIENT_NUMBERS else str(part.loc[part["step"] == "ood", "patient_id"].nunique())
+            rows.append(empty | {"Patients": others, "Labels": "out of scope", "Test": str(outside)})
         rows[first] |= {"Dataset": SET_NAMES.get(dataset, dataset), "Patients": patients}
     return pd.DataFrame(rows)
 
@@ -397,7 +409,7 @@ def settings_table(cfg: dict) -> pd.DataFrame:
         ("Stage 3", "Network", f"{m['dim']} dimensions, {m['heads']} attention heads, {m['queries']} queries for each task, dropout {m['dropout']}"),
         ("Stage 3", "Evidence", {"exp": f"exponential function of the logits, which are limited to {LOGIT_LIMIT:g}", "softplus": "softplus function of the logits"}[m["evidence"]]),
         ("Stage 3", "Batch", f"{d['batch_paired']} paired eyes, {d['batch_fundus']} fundus photographs, {d['batch_oct']} OCT records, at most {d['max_slices']} B-scans of each eye ({d['max_slices_eval']} in the test)"),
-        ("Stage 3", "Reliability", f"learned afterwards in {t['reliability_steps']} steps on {100 * t['reliability_share']:.0f}% of the training patients, who teach nothing else"),
+        ("Stage 3", "Reliability", f"learned afterward in {t['reliability_steps']} steps on {100 * t['reliability_share']:.0f}% of the training patients, who are used for nothing else"),
         ("Stage 3", "Training", f"{t['steps']} steps ({t['warmup_steps']} for the warm-up), learning rate {t['lr_head']:g}, weight decay {t['weight_decay']}, gradient norm at most {t['clip']:g}, weight average {t['ema']}"),
         ("Stage 3", "End-to-end networks", f"as in stage 3, but from the pixels of {d['batch_paired']} paired eyes, learning rate {GROUPS['endtoend'][CONVENTIONAL[0]]['train.lr_encoder']:g} for the encoders, which start from ImageNet weights"),
         ("All stages", "Class balance", f"sampling weight of a record: number of records with the same label combination to the power of -{d['balance_power']}"),
@@ -574,10 +586,8 @@ def referral_differences(rows: pd.DataFrame) -> pd.DataFrame:
     """One row for each other network and answer, one column for each event of experiments.case_study."""
     if rows.empty:
         return rows
-    signed = lambda v: f"{v:+.1f}" if v else "0.0"
-    cell = lambda x: f"{signed(x['difference'])} [{signed(x['low'])}, {signed(x['high'])}]"
     return pd.DataFrame([
-        {"Compared with": NAMES[other], "Answer": VALUES["task"][task]} | {COLUMNS[x["event"]]: cell(x) for _, x in part.iterrows()}
+        {"Compared with": NAMES[other], "Answer": VALUES["task"][task]} | {COLUMNS[x["event"]]: change(x, 1) for _, x in part.iterrows()}
         for (other, task), part in rows.groupby(["b", "task"], sort=False)
     ]).fillna("")
 
@@ -664,7 +674,8 @@ def latex(frame: pd.DataFrame, caption: str, label: str) -> str:
     # The box shrinks a table only if it is still wider than the page. Nothing shrinks a long table.
     longest = [max([len(str(c)), *(len(str(v)) for v in frame[c])]) for c in frame.columns]
     wide = sum(n > LONG_TEXT for n in longest)
-    columns = "".join("l" if n <= LONG_TEXT else rf"L{{{0.6 / wide:.2f}\textwidth}}" for n in longest)
+    edge = "@{}" if label in IN_TEXT else ""  # a table of the text uses the whole width
+    columns = edge + "".join("l" if n <= LONG_TEXT else rf"L{{{0.6 / wide:.2f}\textwidth}}" for n in longest) + edge
     below = [widest(frame[c]) for c in frame.columns]
     crowded = long or label in IN_TEXT or sum(max(len(str(c)), n) for c, n in zip(frame.columns, below)) > WIDE
     split = [crowded and LONG_NAME <= len(str(c)) > n and middle(str(c)) for c, n in zip(frame.columns, below)]
@@ -672,15 +683,15 @@ def latex(frame: pd.DataFrame, caption: str, label: str) -> str:
     first = re.split("[.;] ", re.sub(r" \([^()]*\)", "", caption))[0]  # sentence without the remarks in brackets, for the list of tables
     title = rf"\caption[{{{clean(first)}}}]{{{clean(caption)}.}}"
     together = range(len(frame) - LAST_ROWS, len(frame) - 1) if long else ()  # no new page after these rows
-    body = [" & ".join(cell(v) for v in row) + (r" \\*" if i in together else r" \\") + (r" \addlinespace[2pt]" if stacked else "") for i, row in enumerate(frame.itertuples(index=False))]
+    body = [" & ".join(cell(v) for v in row) + (r" \\*" if i in together else r" \\") + (rf" \addlinespace[{1 if long else 2}pt]" if stacked else "") for i, row in enumerate(frame.itertuples(index=False))]
     if long:
         return "\n".join([
-            r"\clearpage", r"\begin{footnotesize}", r"\begin{longtable}{" + columns + "}", title, rf"\label{{tab:{label}}} \\", r"\toprule", head, r"\midrule",
+            r"\clearpage", r"\begin{footnotesize}", r"\renewcommand{\arraystretch}{0.93}\setlength{\LTpre}{0pt}\setlength{\LTpost}{0pt}", r"\begin{longtable}{" + columns + "}", title, rf"\label{{tab:{label}}} \\", r"\toprule", head, r"\midrule",
             r"\endfirsthead", r"\caption[]{(continued).} \\", r"\toprule", head, r"\midrule", r"\endhead", r"\bottomrule", r"\endfoot", *body,
             r"\end{longtable}", r"\end{footnotesize}", r"\clearpage", "",
         ])
     return "\n".join([
-        r"\begin{table*}[tp]", r"\centering", title, rf"\label{{tab:{label}}}", r"\footnotesize",
+        r"\begin{table*}[tp]", r"\centering", title, rf"\label{{tab:{label}}}", r"\footnotesize" + (r"\setlength{\tabcolsep}{3pt}" if edge else ""),
         r"\begin{adjustbox}{max width=\textwidth}", r"\begin{tabular}{" + columns + "}", r"\toprule",
         head, r"\midrule", *body, r"\bottomrule", r"\end{tabular}", r"\end{adjustbox}", r"\end{table*}", "",
     ])
@@ -733,9 +744,9 @@ def main(cfg: dict) -> None:
         "05c_all_eyes_dr": (f"DR grading on all {eyes(r, 'dr', 'all')}paired eyes with a DR grade, where the acquisition shortcut and the larger share of eyes without DR can raise the values", performance(r, heads, "dr", ["qwk", "auroc", "macro_f1"], "all")),
         "05d_all_eyes_dme": (f"DME detection on all {eyes(r, 'dme', 'all')}paired eyes. The acquisition shortcut can raise the AUROC, whereas the smaller share of eyes with DME can lower the AUPRC", performance(r, heads, "dme", ["auroc", "auprc"], "all")),
         "06_fusion": (f"Fusion methods on {primary}; {gain_note}. {fusion_note(cfg, r)}", with_differences(r, "fusion", [FULL, *WEIGHTS, *GROUPS["fusion"], *CONVENTIONAL], nll=True)),
-        "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, full model minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the supplementary tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
+        "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, full model minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
         "07b_mechanisms": (f"Single design decisions on {primary}. {all_patients}. {conflict_note}", with_differences(r, "mechanism", [FULL, *GROUPS["mechanism"]])),
-        "07d_evidence_function": ("Evidence function, length of the training, and a reliability that is learned with the evidence instead of afterwards on patients of its own, compared on unpaired training images that were held out, by patient where patient numbers are published: mean and range of three repetitions", evidence_function_table(read("analysis/evidence_function.csv"))),
+        "07d_evidence_function": ("Evidence function, length of the training, and a reliability that is learned with the evidence instead of afterward on patients of its own, compared on unpaired training images that were held out, by patient where patient numbers are published: mean and range of three repetitions", evidence_function_table(read("analysis/evidence_function.csv"))),
         "07e_ablation_nll": (f"Macro F1-score and NLL of the variants in the ablation study on {primary}. A positive gain means that the full model is better, with a higher macro F1-score or a lower NLL", ablation_details(r)),
         "07c_balancing": (f"Task balancing and single-task models on {primary}. {same_encoders}", with_differences(r, "balancing", [FULL, *GROUPS["balancing"]])),
         "08_robustness_dr": ("DR grading (QWK) with missing or degraded images. Without paired training eyes, OCT alone holds no evidence for DR, so that every eye receives the same answer and the QWK is 0. An empty cell means that the model has no input", robustness_table(r, "dr")),
@@ -762,7 +773,7 @@ def main(cfg: dict) -> None:
         "14c_explanations": ("Faithfulness of the explanations for the answer from both images, networks of one seed. The curve is the probability of the predicted class against the share of the patches that were blurred (deletion, a small area is good) or restored (insertion, a large area is good) in the order of the explanation, and a positive advantage means that the explanation is better than a random order", explanation_table(read("explainability/faithfulness.csv"))),
         "15_out_of_scope": ("AUROC with which a high uncertainty before the calibration or a low predicted quality separates images outside the scope from test images of the same dataset. The uncertainty of the two single-modality models is the entropy of their answers. The third cue is a difference between two AUROC values, namely that of the single-modality model for the same kind of image minus that of the uncertainty of the method in the row. This difference and all intervals of this table were added after the values were known", readable(read("analysis/ood.csv"))),
         "16_tests": ("DeLong and McNemar tests on one eye of each patient, with the mean probability over the seeds and without a correction of the p-values", readable(read("analysis/tests.csv"))),
-        "16b_test_families": ("Families of comparisons, inside which the correction of Holm acts, separately for DR and DME: comparisons with a corrected p-value below 0.05 and size of the family, and whether the family was planned before its values were known. The differences in the NLL before the calibration, between the NLL with and without the discount, in the gain by the longer training, in the AUROC of two cues (for wrong answers and for images outside the scope), and in the counts of the case study were added afterwards, are not tested, and belong to no family" + r.short(ON_THE_CURVES), family_table(r)),
+        "16b_test_families": ("Families of comparisons, inside which the correction of Holm acts, separately for DR and DME: comparisons with a corrected p-value below 0.05 and size of the family, and whether the family was planned before its values were known. The differences in the NLL before the calibration, between the NLL with and without the discount, in the gain by the longer training, in the AUROC of two cues (for wrong answers and for images outside the scope), and in the counts of the case study were added afterward, are not tested, and belong to no family" + r.short(ON_THE_CURVES), family_table(r)),
         "18_field_match": ("Central part of the wide-field photographs at the scale of the training photographs against the whole photographs, on all primary eyes (difference: central minus whole; " + gain_note + " with the central part)", twin_table(r, "field match", FIELD_PAIRS, ("central", "whole"), usual=0)),
         "19_choices": ("Main results under other decisions of the analysis, without intervals. The last column takes the DR level from two cuts that are fitted on the validation eyes and DME from a threshold of 0.5 on the probabilities before the calibration. An empty cell means that a decision does not concern the metric", choices_table(read("analysis/choices.csv"))),
         "20_training_length": (f"Longer joint training, {3 * cfg['train']['steps']} instead of {cfg['train']['steps']} steps, on the primary eyes (difference: longer minus usual; {gain_note} after the longer training)", twin_table(r, "training length", LENGTH_PAIRS, ("longer", "usual"), usual=1)),

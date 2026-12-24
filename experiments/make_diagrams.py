@@ -24,7 +24,7 @@ from utils.config import config_from_args, resolve
 SHORT = {"dr": ("No DR", "Mild", "Moderate", "Severe", "PDR"), "dme": ("Normal", "DME,\ncenter\nspared", "DME,\ncenter\ninvolved", "CNV", "Drusen")}
 SCHEMES = {  # annotation schemes of the datasets as label sets over the fine classes
     "dr": (
-        ("Five grades: DDR, IDRiD, DeepDRiD", ("0", "1", "2", "3", "4")),
+        ("Five grades: DDR, IDRiD", ("0", "1", "2", "3", "4")),
         ("Three levels: paired set", ("0", "1|2|3", "4")),
         ("DR not labeled: all OCT sets", ()),
     ),
@@ -32,7 +32,7 @@ SCHEMES = {  # annotation schemes of the datasets as label sets over the fine cl
         ("Four classes: OCT2017", ("0", "1|2", "3", "4")),
         ("Center involvement: MMRDR", ("0|3|4", "1", "2")),
         ("DME or not: paired set, IDRiD", ("0|3|4", "1|2")),
-        ("Macula not labeled: DDR, DeepDRiD", ()),
+        ("Macula not labeled: DDR", ()),
     ),
 }
 PARTITIONS = {"dr": ("fine", "≤0", "≤1", "≤2", "≤3", "three"), "dme": ("fine", "DME", "center", "four")}

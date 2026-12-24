@@ -74,7 +74,7 @@ def confusion(ax, pred: Predictions, names: tuple[str, ...]) -> None:
     ax.imshow(share, cmap=BLUES, vmin=0, vmax=1, aspect="auto")
     for i in range(k):
         for j in range(k):
-            ax.text(j, i, f"{100 * share[i, j]:.0f}%", ha="center", va="center", color="white" if share[i, j] > 0.5 else INK, fontsize=8)
+            ax.text(j, i, f"{100 * share[i, j]:.0f}%", ha="center", va="center", color="white" if share[i, j] > 0.66 else INK, fontsize=8)
     ax.set_xticks(range(k), names)
     ax.set_yticks(range(k), [f"{n}\n(n={int((pred.y == i).sum())})" for i, n in enumerate(names)])
     ax.set_xticks(np.arange(k - 1) + 0.5, minor=True)
@@ -97,7 +97,7 @@ def diagnosis(cfg: dict, r: Results) -> plt.Figure | None:
         style = {"color": COLOUR[FULL], "linestyle": DOTTED, "zorder": 4} if n == UNPAIRED_ONLY else {"color": COLOUR[n]}  # the same model, other training data
         axes[0].plot(grid, mean_roc(dme[n].labelled(), grid), label=f"{name} ({r.row(n, 'dme', 'auroc')['estimate']:.3f})", **style)
     axes[0].plot([0, 1], [0, 1], **DASHED)
-    axes[0].set(xlabel="1 - specificity", ylabel="Sensitivity", title="(a) DME, ROC curve", xlim=(-0.01, 1), ylim=(0, 1.02))
+    axes[0].set(xlabel="1 \u2212 specificity", ylabel="Sensitivity", title="(a) DME, ROC curve", xlim=(-0.01, 1), ylim=(0, 1.02))
     axes[0].legend(loc="lower right", title="AUROC", title_fontsize=7.5, handlelength=1.4, frameon=True, framealpha=1, edgecolor="none")
     for ax, (n, pred), letter in zip(axes[1:], dr.items(), "bcd"):
         confusion(ax, pred.labelled(), DR_CLASSES)
@@ -215,7 +215,7 @@ def calibration(cfg: dict, r: Results) -> plt.Figure | None:
             bottom.plot(100 * coverage[keep], 100 * risk[keep], color=COLOUR[n], label=f"{NAMES[n]} (AURC {r.row(n, task, 'aurc')['estimate']:.3f})")
         low = 1 / pred.prob.shape[2]
         top.plot([low, 1], [low, 1], **DASHED)
-        top.set(xlabel="Confidence", ylabel="Accuracy", title=f"({'ab'[column]}) {label}, reliability", ylim=(None, 1.02))
+        top.set(xlabel="Confidence", ylabel="Accuracy", title=f"({'ab'[column]}) {label}, calibration", ylim=(None, 1.02))
         top.legend(loc="best", handlelength=1.4)
         bottom.set(xlabel="Eyes kept, most certain first (%)", ylabel="Errors among them (%)", title=f"({'cd'[column]}) {label}, risk and coverage")
         bottom.set_ylim(0, bottom.get_ylim()[1] * 1.35)

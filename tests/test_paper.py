@@ -54,6 +54,20 @@ def test_supplement_holds_the_tables_that_the_text_does_not_show(paper):
     assert make_paper.check(paper) == []
 
 
+def test_notes_figures_and_tables_of_the_supplement_get_their_numbers(paper):
+    notes = r"""\section{Data} \label{note:data} % \label{note:old}
+\begin{table} \caption{T} \label{tab:typed} \end{table}
+\begin{figure} \caption{F} \label{fig:cases} \end{figure}
+\section{Results} \label{note:results}
+\begin{equation} y \label{eq:own} \end{equation}
+"""
+    (paper / "sections/notes.tex").write_text(notes, encoding="utf-8")
+    (paper / "supplement.tex").write_text(SUPPLEMENT.replace(r"\input", "\\input{sections/notes}\n\\input", 1), encoding="utf-8")
+    make_paper.write_supplement(["a", "b"], paper)
+    numbers = re.findall(r"\\newlabel\{([^}]+)\}\{\{(\w+)\}", (paper / make_paper.NUMBERS).read_text(encoding="utf-8"))
+    assert numbers == [("note:data", "S1"), ("tab:typed", "S1"), ("fig:cases", "S1"), ("note:results", "S2"), ("tab:b", "S2")]
+
+
 def test_tables_of_an_earlier_run_leave_the_paper(paper):
     for name in ("99_earlier", "own"):
         (paper / "tables" / f"{name}.tex").touch()
@@ -153,7 +167,7 @@ def test_long_tables_run_over_several_pages():
     text = latex(pd.DataFrame({"a": range(60)}), "C", "l")
     assert text.startswith(r"\clearpage") and r"\begin{longtable}{l}" in text and "adjustbox" not in text and text.count(r"\label{tab:l}") == 1
     tall = pd.DataFrame({c: ["+0.012 [-0.034, 0.058]"] * 16 for c in "abc"})  # every row takes two lines
-    assert "longtable" in latex(tall, "C", "l") and "longtable" not in latex(tall[:15], "C", "l") + latex(tall, "C", "04_all_methods")
+    assert "longtable" in latex(tall, "C", "l") and "longtable" not in latex(tall[:15], "C", "l") + latex(tall, "C", "02_datasets")
 
 
 def test_label_figure_uses_the_partitions_of_the_code():
