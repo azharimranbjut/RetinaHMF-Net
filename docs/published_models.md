@@ -86,9 +86,9 @@ test result of the published models when they were corrected. The first 30 runs 
 - The own terms of the model weighed about four times too much against the cross-entropy of the fused answer, because this answer gets
   only a part of the label loss. They are now scaled in every step by the share of the pairs in the labelled eyes, which restores the
   published ratio.
-- The ranking loss keeps its published weight of 10. It has the largest gradient by far, in the paper as well. One more set of
-  15 runs, `check_eyemost_no_ranking`, leaves it out, so that a weak result cannot be put down to this loss unnoticed. It is reported
-  without a test and does not enter any family.
+- The ranking loss keeps its published weight of 10. On the toy data of the check, its gradient was at least ten times as large as
+  that of the cross-entropy, with the loss of the paper as well. One more set of 15 runs, `check_eyemost_no_ranking`, leaves it out,
+  so that a weak result cannot be put down to this loss unnoticed. It is reported without a test and does not enter any family.
 
 Adaptations that stay: an eye with one image gets the distribution of this image, while the paper sets the missing input to zero and
 still fuses. Where the released code differs from the equations of the paper, the equations were followed. All methods are judged by

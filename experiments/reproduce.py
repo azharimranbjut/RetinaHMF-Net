@@ -51,7 +51,7 @@ STEPS: list[tuple[str, list[str], str | None]] = [
     ("endtoend", ["experiments.run_experiments", "--groups", "endtoend"], None),
     *(scratch(m) for m in ("fundus", "oct")),
     ("views", ["training.anchor"], "datasets/cache/views_oct.npy"),
-    ("focus", ["experiments.run_experiments", "--groups", "focus"], None),
+    ("focus", ["experiments.run_experiments", "--groups", "focus", "--workers", "2"], None),
     ("evidence", ["experiments.evidence_function"], "results/analysis/evidence_function.csv"),
     ("statistics", ["experiments.analyse"], None),
     ("cases", ["experiments.case_study"], None),

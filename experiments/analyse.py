@@ -54,6 +54,7 @@ ORDINAL_ONLY, BINARY_ONLY = {"qwk"}, {"sensitivity", "specificity"}
 DECISION_METRICS = ("accuracy", "balanced_accuracy", "macro_f1", "qwk")  # all others do not change with the cuts
 EXTERNAL_METRICS = ("qwk", "auroc", "balanced_accuracy", "macro_f1", "ece")
 PUBLISHED = tuple(n for group in ("published", "focus") for n in GROUPS[group] if not n.endswith("_10"))  # models/published.py
+RANKING_CHECK = "check_eyemost_no_ranking"  # shows what the largest loss of EyeMoSt+ does; described in a table, never tested
 ROBUSTNESS = (FULL, UNPAIRED_ONLY, "ablation_hsl_pspl_tcuf", "mechanism_no_distillation", "fusion_concat", "fusion_concat_joint_only", "fusion_transformer",
               "fusion_product", "fusion_fixed_weight", *PUBLISHED, *SOURCES)
 FEW_PUBLISHED = ("efficiency_retinahmf_10", "efficiency_concat_10", *(f"{n}_10" for n in PUBLISHED))  # with a tenth of the paired patients

@@ -250,7 +250,7 @@ class EyeMoStPlus(PublishedModel):
 
 
 class EyeMoStNoRanking(EyeMoStPlus):
-    """A check of the comparison: the ranking loss has the largest gradient by far, so a weak result could come from this loss alone."""
+    """A check of the comparison: the ranking loss has ten times the weight of the other terms, so a weak result could come from it alone."""
 
     ranking = 0.0
 

@@ -17,7 +17,7 @@ import pandas as pd
 
 from experiments.analyse import (
     CALIBRATION_RUNS, CONDITIONS, CONVENTIONAL, DR_ONLY, EXTERNAL_METRICS, FEW_PAIRS, FEW_PUBLISHED, FEWER_PAIRS, FIELD_PAIRS, FULL, GAIN, GAIN_OF_PAIRS, LENGTH_PAIRS,
-    LEVEL_CUTS, ON_THE_CURVES, PRIMARY, PUBLISHED, PUBLISHED_PAIRS, ROBUSTNESS, SITUATION_PAIRS, UNCALIBRATED, UNPAIRED_IMAGES, UNPAIRED_ONLY,
+    LEVEL_CUTS, ON_THE_CURVES, PRIMARY, PUBLISHED, PUBLISHED_PAIRS, RANKING_CHECK, ROBUSTNESS, SITUATION_PAIRS, UNCALIBRATED, UNPAIRED_IMAGES, UNPAIRED_ONLY,
 )
 from experiments.late_fusion import SOURCES, WEIGHTS
 from experiments.run_experiments import CURVES, FRACTIONS, GROUPS
@@ -59,7 +59,7 @@ NAMES = {
     "length_concat": "Concatenation, longer training", "length_product": "Product of experts, longer training",
     "length_fundus": "Fundus only, longer training", "length_oct": "OCT only, longer training",
     "published_eyemost": "EyeMoSt+, reimplemented", "published_imdr": "IMDR, reimplemented", "published_edrl": "EDRL, reimplemented",
-    "published_focus": "FOCUS, reimplemented",
+    "published_focus": "FOCUS, reimplemented", "check_eyemost_no_ranking": "EyeMoSt+ without its ranking loss",
 }
 FEW_NAMES = dict(zip(FEW_PUBLISHED, (f"{NAMES[n]}, 10% of the pairs" for n in (FULL, "fusion_concat", *PUBLISHED))))
 # Outside the ablation table, "+ HSL + PSPL + TCUF" and "No distillation" would not say which network they belong to.
@@ -474,7 +474,7 @@ def situation_table(r: Results) -> pd.DataFrame:
 
 def published_table(r: Results) -> pd.DataFrame:
     """The published models next to the full model and plain concatenation, with all pairs and with a tenth of the paired patients."""
-    methods, rows = (FULL, "fusion_concat", *PUBLISHED), []
+    methods, rows = (FULL, "fusion_concat", *PUBLISHED, RANKING_CHECK), []  # the last one has no runs with fewer pairs
     for share, runs in (("100%", methods), ("10%", FEW_PUBLISHED)):
         for n, run in zip(methods, runs):
             cells = {}
@@ -502,8 +502,8 @@ def published_tests_table(r: Results) -> pd.DataFrame:
 def published_settings() -> pd.DataFrame:
     """What the reimplemented models use, read from models/published.py."""
     rows = [
-        ("EyeMoSt+", "Distributions", "one normal-inverse-gamma distribution for each class and image, from one hidden layer of 64 units"),
-        ("EyeMoSt+", "Loss weights", f"cross-entropy scaled by the evidence {rebuilt.ETA_WEIGHT:g}, ranking of the confidences {rebuilt.RANKING:g}, both likelihoods 1; all divided by the weight {rebuilt.FUSED_CE:g} of the fused cross-entropy, which the label loss of this study replaces"),
+        ("EyeMoSt+", "Distributions", "one normal-inverse-gamma distribution for each reported class and image (three classes for DR, two for DME), from one hidden layer of 64 units"),
+        ("EyeMoSt+", "Loss weights", f"cross-entropy scaled by the evidence {rebuilt.ETA_WEIGHT:g}, ranking of the confidences {rebuilt.RANKING:g}, both likelihoods 1, against {rebuilt.FUSED_CE:g} for the cross-entropy of the fused answer, which the label loss of this study replaces; the label loss scores the reported classes"),
         ("IMDR", "Class proxies", f"{rebuilt.IMDR_DIM} dimensions, {rebuilt.IMDR_POINTS} sampled points of each class, mean over the {rebuilt.IMDR_TOP} most similar ones"),
         ("IMDR", "Loss weights", f"proxies {rebuilt.PROXY_WEIGHT / 2:g} for each image, KL divergence {rebuilt.PROXY_KL:g}, mutual information {rebuilt.MI_WEIGHT:g}, distillation 1 with temperature {rebuilt.IMDR_TAU:g}"),
         ("EDRL", "Essence points", f"{rebuilt.EDRL_POINTS} sampled points of each class, mean over the {rebuilt.EDRL_TOP} most similar ones"),
@@ -773,6 +773,8 @@ def main(cfg: dict) -> None:
     same_encoders = "All rows use the same encoders, which were trained on the unpaired datasets, so that only stage 3 changes"
     curve_encoders = f"All rows{' except the end-to-end network' if any(r.has(n) for n in (CURVES['endtoend'][1], *(b for _, b in FEW_PAIRS))) else ''} use the same encoders"
     calibration_note = "ECE, Brier score (summed over the classes), and NLL after the calibration, AURC and error AUROC before it. The last two columns show ECE and NLL before the calibration"
+    if r.has("published_eyemost"):
+        calibration_note += ", where the probabilities of EyeMoSt+ are close to each other by construction, because its likelihoods pull the scores of the classes to 0 and 1"
     all_patients = (f"Networks without a reliability, or with one that is learned with the evidence, learn from all training patients, the others keep "
                     f"{100 * cfg['train']['reliability_share']:.0f}% of them for the reliability")
     not_calibrated = ". The network without paired training eyes has no temperature, and its DME threshold is 0.5" if r.has(UNPAIRED_ONLY) else ""
@@ -788,7 +790,7 @@ def main(cfg: dict) -> None:
         "02_datasets": (f"Records of every class in the datasets after the audit. Stage 1 counts its training and its validation images, and stage 3 uses at most {cfg['tokens']['max_unpaired']} images of each dataset. DR grades run from 0 (no DR) to 4 (PDR), 1-3 is NPDR without a grade, and n/a means that no patient numbers are published. The eyes of OCT-AND-EYE-FUNDUS are used by cross-validation, and DeepDRiD, OCTDL, and Duke are external tests", dataset_table(cfg)),
         "03_configuration": ("Size and training time of the components (wall-clock time on the laptop, with several runs of stage 3 at the same time)", configuration_table(cfg)),
         "03c_settings": ("Settings of RetinaHMF-Net", settings_table(cfg)),
-        "03e_published": ("Settings of the reimplemented published models. Everything else, such as the encoders, the training images, the optimizer, the number of steps, the label loss, and the calibration, is the same as for the other fusion methods", published_settings() if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
+        "03e_published": ("Settings of the reimplemented published models. Everything else, such as the encoders, the training images, the optimizer, the number of steps, and the calibration, is the same as for the other fusion methods. Except for the classes of EyeMoSt+, this also holds for the label loss", published_settings() if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
         "03b_complexity": ("Operations and GPU latency for one eye and one fused answer. The column Images counts the photograph and the B-scans, so that 2 stands for a photograph with one B-scan and 17 for a photograph with 16 B-scans. The clock of the GPU changes with its load, so that every time was measured in five rounds, and the time of a round is the median of 100 calls. The table gives the median over the rounds and the fastest and slowest round", readable(read("analysis/complexity.csv"))),
         "03d_encoders": (f"Encoders of stage 1 on test sets with one modality, one trained model per row. The Duke volumes are left out, because stage 1 reads single B-scans. {classes}", encoder_table(cfg, read("analysis/encoders.csv"))),
         "04_all_methods": (f"All methods on the primary eyes, which have both images ({eyes(r, 'dr')}for DR, {eyes(r, 'dme')}for DME): means over {repeats} seeds with the 95% confidence interval of a bootstrap over the patients below. {fusion_note(cfg, r)}. The single-modality rows see one type of image{not_calibrated}", both_tasks(r, [*SOURCES, *WEIGHTS, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, FULL, UNPAIRED_ONLY])),
@@ -803,7 +805,7 @@ def main(cfg: dict) -> None:
         "05c_all_eyes_dr": (f"DR grading on all {eyes(r, 'dr', 'all')}paired eyes with a DR grade, where the acquisition shortcut and the larger share of eyes without DR can raise the values", performance(r, heads, "dr", ["qwk", "auroc", "macro_f1"], "all")),
         "05d_all_eyes_dme": (f"DME detection on all {eyes(r, 'dme', 'all')}paired eyes. The acquisition shortcut can raise the AUROC, whereas the smaller share of eyes with DME can lower the AUPRC", performance(r, heads, "dme", ["auroc", "auprc"], "all")),
         "06_fusion": (f"Fusion methods on {primary}; {gain_note}. {fusion_note(cfg, r)}", with_differences(r, "fusion", [FULL, *WEIGHTS, *GROUPS["fusion"], *CONVENTIONAL], nll=True)),
-        "06b_published": (f"Published models on {primary}, reimplemented on the encoders of this study, next to RetinaHMF-Net and plain concatenation. All of them learn from the same patients, either all paired training patients or a tenth of them. The patients of a tenth change with the seed and the fold but are the same for every method, and RetinaHMF-Net keeps a quarter of its patients for its reliability. The standard deviation (SD) over {repeats} seeds includes this choice", published_table(r)),
+        "06b_published": (f"Published models on {primary}, reimplemented on the encoders of this study, next to RetinaHMF-Net and plain concatenation. All of them learn from the same patients, either all paired training patients or a tenth of them. The patients of a tenth change with the seed and the fold but are the same for every method, and RetinaHMF-Net keeps a quarter of its patients for its reliability. The standard deviation (SD) over {repeats} seeds includes this choice. EyeMoSt+ without its ranking loss is a check that belongs to no family of tests", published_table(r)),
         "06c_published_differences": (f"RetinaHMF-Net against the reimplemented published models on {primary}; {gain_note}. These comparisons were added when the results of all other methods were known. The settings and the tests were fixed before any test result of the published models was read", with_differences(r, "published models", [FULL, *PUBLISHED], nll=True) if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
         "06d_published_tests": (f"Further comparisons with the reimplemented published models (positive: the first method is better): RetinaHMF-Net with a tenth of the paired patients, plain concatenation, the better image of each task, and missing or degraded images. {primary_tests}", published_tests_table(r)),
         "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, full model minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
