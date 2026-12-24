@@ -1,0 +1,20 @@
+# Images, tokens and trained weights: large, and some datasets forbid sharing them
+/datasets/
+/checkpoints/
+*.npy
+*.npz
+*.pt
+
+# Written by the code
+/metadata/
+/results/
+
+# Manuscript
+/paper/
+
+# Python and editors
+__pycache__/
+.pytest_cache/
+.venv/
+.claude/
+.vscode/

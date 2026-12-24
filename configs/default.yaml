@@ -1,0 +1,117 @@
+# RetinaHMF-Net, full model. Every ablation and baseline is an override of this file.
+seed: 0
+
+paths:
+  raw: datasets/raw          # folder that the raw manifest paths are relative to
+  manifest: metadata/unified_manifest.csv
+  cache: datasets/cache
+  checkpoints: checkpoints
+  results: results/runs
+
+data:
+  fundus_size: 320
+  oct_size: 224
+  wide_field: matched        # wide-field photographs: matched = central part at the scale of all others, whole
+  max_slices: 4              # B-scans per eye while training
+  max_slices_eval: 16        # evenly spread B-scans when a whole volume is tested
+  modalities: [fundus, oct]
+  fold: 0                    # fold k is tested, fold k+1 validates, the others train
+  folds: 5
+  batch_paired: 16
+  batch_fundus: 16           # unpaired images in every joint batch (HSL)
+  batch_oct: 16
+  batch_eval: 64
+  balance_power: 0.5         # 0 = natural class frequencies, 1 = fully balanced
+  degrade_prob: 0.3
+
+model:
+  tasks: [dr, dme]
+  fundus_backbone: convnext_tiny.fb_in22k_ft_in1k
+  oct_backbone: swin_tiny_patch4_window7_224.ms_in22k_ft_in1k
+  pretrained: true           # ImageNet weights at the start of stage 1
+  init: unimodal             # finetune only: unimodal = stage-1 weights, imagenet = no retinal pretraining
+  grad_checkpointing: false
+  drop_path: 0.1
+  dim: 128
+  heads: 4
+  queries: 4
+  dropout: 0.2
+  fusion: evidence           # evidence (TCUF) or a baseline from models/baselines.py
+  evidential: true
+  evidence: exp              # exp | softplus, how a logit becomes evidence; chosen on held-out unpaired images
+  split: true                # PSPL: shared-private factorisation
+  reliability: true
+  conflict: opinion          # conflicting opinions are discounted: opinion | evidence | none
+  synergy: true
+  redundancy: once           # shared evidence: once (TCUF) | max | mean | min | sum (double counting)
+
+pretrain:                    # stage 1, one encoder at a time, unpaired data only
+  fundus: {steps: 6000, batch: 32, lr: 1.0e-4, ema: 0.999, validate_every: 750}
+  oct: {steps: 4000, batch: 48, lr: 1.0e-4, ema: 0.999, validate_every: 500}
+
+tokens:                      # stage 2, cache of the frozen encoders
+  views_paired: 8            # augmented training views per paired image
+  views_unpaired: 3
+  max_unpaired: 4000         # unpaired images (split "fuse") per dataset that enter the fusion stage
+  batch: 64
+
+loss:
+  kl: 0.01                   # 0.1 pulls the probabilities visibly towards uniform, see tests/test_losses.py
+  kl_warmup: 0.3             # fraction of the training over which kl rises to its value
+  subset: 0.5                # weight of each single-modality answer of a paired eye; the joint answer has weight 1, all are divided by their sum
+  align: 0.1
+  temperature: 0.1
+  orth: 0.1
+  recon: 0.05
+  quality: 0.5
+  kd: 0.3
+  kd_weighting: none         # none | confidence (biased, see losses/distillation_loss.py)
+
+train:                       # stage 3, fusion
+  encoder: frozen            # frozen = cached tokens, finetune = end to end from pixels
+  steps: 800
+  warmup_steps: 50
+  validate_every: 200
+  select: last               # last = fixed budget, best = best validation score
+  lr_encoder: 1.0e-5         # finetune only
+  lr_head: 3.0e-4
+  weight_decay: 0.05
+  clip: 1.0
+  ema: 0.99
+  paired_fraction: 1.0       # share of the paired training patients, 0 = unpaired data only
+  primary_pairs_only: false  # true = train on the paired eyes of evaluation.primary_stratum only
+  pairing: true              # false = the same eyes, but every image as a separate sample
+  unpaired: true             # HSL: add unpaired data to the joint stage
+  partitions: scheme         # HSL: scheme = partitions that every label of the dataset resolves (a proper score),
+                             # label = those that each label resolves (biased), set = partial-label likelihood, finest = exact labels only
+  subset_training: true      # MMRD
+  reliability_share: 0.25    # part of the training patients that only teaches the reliability, after the network is finished;
+                             # 0 = every patient teaches both at once, so that the network already knows the eyes it is judged on
+  reliability_steps: 300
+  balance: equal             # equal | uncertainty | gradnorm | pcgrad
+  record: true               # launch all GPU operations of a step together (training/recorded_step.py), false = one by one with the same result
+  save_checkpoint: false
+
+evaluation:
+  primary_stratum: mixed     # paired eyes that count; the others can be told apart by their acquisition
+  calibrate: true            # temperature and thresholds from the paired validation fold
+  severity: 0.7
+  corruption_seed: 1234
+  referral_coverage: 0.8
+  rules: false               # also test other fusion rules on the same trained network
+  paired_views: {dr: dr_three, dme: dme_binary}
+  sets:
+    - {name: paired, role: paired, split: test, views: {dr: dr_three, dme: dme_binary}, robustness: true}
+  external: false            # also evaluate the sets below
+  external_sets:             # DR and DME are reported in the classes that each dataset defines
+    - {name: ddr, role: fundus, split: test, dataset: ddr, views: {dr: dr_five}}
+    - {name: idrid, role: fundus, split: test, dataset: idrid, views: {dr: dr_five, dme: dme_binary}}
+    - {name: kermany, role: oct, split: test, dataset: kermany, views: {dme: oct_four}}
+    - {name: mmrdr_oct, role: oct, split: test, dataset: mmrdr_oct, views: {dme: dme_centre}}
+    # Never used for training.
+    - {name: deepdrid, role: fundus, split: external, dataset: deepdrid, views: {dr: dr_five}}
+    - {name: octdl, role: oct, split: external, dataset: octdl, views: {dme: dme_binary}}
+    - {name: duke, role: oct, split: external, dataset: duke, views: {dme: dme_binary}}
+    # Out-of-distribution images without a label for the task: only their uncertainty is used.
+    - {name: ddr_ungradable, role: fundus, split: ood, dataset: ddr, views: {dr: dr_five}}
+    - {name: octdl_other, role: oct, split: ood, dataset: octdl, views: {dme: dme_binary}}
