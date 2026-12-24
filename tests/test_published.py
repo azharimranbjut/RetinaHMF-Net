@@ -7,14 +7,18 @@ import pytest
 import torch
 from torch.distributions import Normal, StudentT, kl_divergence
 
+from evaluation.calibration import rescale
+from experiments.run_experiments import GROUPS, REPORTED
+from losses.label_space import SPACES, aggregate
 from models.backbone import DualEncoder, Tokens
 from models.baselines import BaselineModel
 from models.build import build_model
 from models.encoders import PrecomputedTokens
 from models.published import (
-    PUBLISHED, AnchorFusion, ClassProxies, Club, Focus, central_moments, class_relation, correlation_loss, fuse_students, grounding,
+    FUSED_CE, JOINT_SHARE, PUBLISHED, AnchorFusion, ClassProxies, Club, Focus, central_moments, class_relation, correlation_loss, fuse_students, grounding,
     js_logits, kl_rows, multi_kernel_mmd, nig_nll, prototype_loss, student_nll, student_t,
 )
+from models.uncertainty_fusion import SoftmaxOpinion
 from tests.conftest import DEVICE
 from tests.test_models import CFG, CPU, TASKS, make_batch
 from training.anchor import anchored, build_views
@@ -54,6 +58,11 @@ def without_last_token(batch):
     return batch | {"fundus": batch["fundus"][:, :-1], "oct": batch["oct"][:, :, :-1]}
 
 
+def settings_of(kind):
+    """What the runs of a model change in the configuration, besides the losses of RetinaHMF-Net."""
+    return {"model.fusion": kind} | (REPORTED if kind == "eyemost" else {})
+
+
 def inputs_for(kind, batch):
     return batch if kind == "focus" else without_last_token(batch)
 
@@ -78,7 +87,7 @@ def same(a, b, rows=slice(None), atol=1e-4):
 def test_every_parameter_of_a_published_model_is_trained(kind):
     model = model_of(kind)
     model.train()
-    logs = train_step(model, Objective(load_config(), TASKS), TaskBalancer(TASKS), inputs_for(kind, token_batch()), 1.0, CPU)
+    logs = train_step(model, Objective(apply_overrides(load_config(), settings_of(kind)), TASKS), TaskBalancer(TASKS), inputs_for(kind, token_batch()), 1.0, CPU)
     frozen = {n for n, p in model.named_parameters() if not p.requires_grad}
     assert all(n.startswith("anchor.") for n in frozen) and bool(frozen) == (kind == "focus")
     unused = [n for n, p in model.named_parameters() if p.requires_grad and (p.grad is None or not torch.isfinite(p.grad).all())]
@@ -172,18 +181,97 @@ def test_eyemost_fusion_by_hand():
     assert all(torch.allclose(a, b) for a, b in zip((location, scale, freedom), swapped))
 
 
+def constant_heads(model, task, rows):
+    """Heads that give every row the locations of ``rows`` (B, J) and the same spread, whatever the image shows."""
+    ones = torch.ones_like(rows)
+
+    class Constant(torch.nn.Module):
+        def forward(self, x):
+            return rows, ones, 2 * ones, ones
+
+    model.heads[task] = torch.nn.ModuleList([Constant(), Constant()])
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_eyemost_decides_for_the_class_that_its_regression_names(task):
+    """Locations of exactly 0 and 1 are the optimum of its likelihoods and have to give the right class, before and after the calibration."""
+    model, space = model_of("eyemost").eval(), SPACES[task]
+    classes = torch.arange(6) % len(space.decision)
+    locations = torch.nn.functional.one_hot(classes, len(space.decision)).float()
+    constant_heads(model, task, locations)
+    with torch.no_grad():
+        answers = model(without_last_token(token_batch())).tasks[task]
+    assert torch.equal(aggregate(answers.full.prob, space.decision).argmax(-1), classes)
+    for tau in (0.25, 1.0, 2.0):
+        fine, _ = rescale({f"{task}_prob": answers.full.prob.numpy()}, task, tau)
+        assert np.allclose(aggregate(fine, space.decision), (locations / tau).softmax(-1).numpy(), atol=2e-3)
+
+
+@pytest.mark.parametrize("task, label, own", [
+    ("dr", (0,), 0), ("dr", (2,), 1), ("dr", (1, 2, 3), 1), ("dr", (4,), 2), ("dr", (0, 1, 2, 3, 4), None),
+    ("dme", (3,), 0), ("dme", (0, 3, 4), 0), ("dme", (1, 2), 1), ("dme", (2,), 1), ("dme", (0, 1, 2, 3, 4), None),
+])
+def test_eyemost_regresses_every_class_from_every_kind_of_label(task, label, own):
+    """Exact and coarse labels alike pull the location of their class to 1 and all others to 0."""
+    model, count = model_of("eyemost").train(), len(SPACES[task].decision)
+    y = torch.zeros(3, 5)
+    y[:, list(label)] = 1.0
+    gamma = [torch.full((3, count), 0.5, requires_grad=True) for _ in range(2)]
+    nig = [(g, torch.ones(3, count), 2 * torch.ones(3, count), torch.ones(3, count)) for g in gamma]
+    location = torch.full((3, count), 0.5, requires_grad=True)
+    prob = [torch.full((3, count), 1.0 / count)] * 3
+    allowed = y @ model.get_buffer(f"members_{task}").T > 0
+    on, pair = torch.ones(3, 2, dtype=torch.bool), torch.ones(3, dtype=torch.bool)
+    model._loss(allowed, torch.ones(3), on, pair, nig, (location, torch.ones(3, count), 4 * torch.ones(3, count)), prob).backward()
+    for x in (*gamma, location):
+        if own is None:
+            assert (x.grad == 0).all()
+        else:
+            others = [c for c in range(count) if c != own]
+            assert (x.grad[:, own] < 0).all() and (x.grad[:, others] > 0).all()
+
+
+def eyemost_loss(kind, single, unpaired=0):
+    """Loss of two pairs without DR, whose images both answer ``single``, and of further eyes with one image and the same outputs."""
+    n = 2 + unpaired
+    allowed = torch.tensor([[True, False, False]] * n)
+    nig = [(torch.zeros(n, 3), torch.ones(n, 3), 2 * torch.ones(n, 3), torch.ones(n, 3))] * 2
+    pair = torch.arange(n) < 2
+    prob = [torch.tensor([p] * n) for p in (single, single, (0.6, 0.4, 0.0))]
+    return float(model_of(kind).train()._loss(allowed, torch.ones(n), torch.stack([torch.ones(n) > 0, pair], 1), pair, nig, student_t(*nig[0]), prob))
+
+
 def test_eyemost_ranking_counts_only_correct_images():
-    model = model_of("eyemost").train()
-    y = torch.tensor([[1.0, 0, 0, 0, 0]] * 2)
-    right, wrong = torch.tensor([[0.9, 0.1, 0, 0, 0]] * 2), torch.tensor([[0.1, 0.9, 0, 0, 0]] * 2)
-    pair_answer = torch.tensor([[0.6, 0.4, 0, 0, 0]] * 2)
-    nig = [(torch.zeros(2, 5), torch.ones(2, 5), 2 * torch.ones(2, 5), torch.ones(2, 5))] * 2
-    fused = student_t(*nig[0])
-    on, pair, scheme = torch.ones(2, 2, dtype=torch.bool), torch.ones(2, dtype=torch.bool), torch.ones(2, 6, dtype=torch.bool)
-    both, neither = (model._loss("dr", y, scheme, on, pair, nig, fused, [p, p, pair_answer]) for p in (right, wrong))
-    likelihood_only = model._loss("dr", y, scheme, on, ~pair, nig, fused, [right, right, pair_answer])
-    assert both > neither  # a confident correct image is pushed below the pair, a wrong one is not
-    assert math.isclose(float(both - neither) - float(likelihood_only - model._loss("dr", y, scheme, on, ~pair, nig, fused, [wrong, wrong, pair_answer])), 2 * 2 * 10 * 0.3 / 0.5, rel_tol=1e-4)
+    ranking = lambda single: eyemost_loss("eyemost", single) - eyemost_loss("eyemost_no_ranking", single)
+    assert math.isclose(ranking((0.9, 0.1, 0.0)), 2 * 2 * 10 * 0.3, rel_tol=1e-4)  # two images of two eyes, each more confident than the pair by 0.3
+    assert ranking((0.1, 0.9, 0.0)) == 0  # a wrong image may be confident
+
+
+def test_eyemost_terms_keep_their_weight_against_the_answer_of_the_pair():
+    """The label loss averages over all labelled eyes, so with as many unpaired eyes the pairs have half of it, and so do the own terms."""
+    single = (0.9, 0.1, 0.0)
+    assert math.isclose(eyemost_loss("eyemost", single, unpaired=2), 0.5 * eyemost_loss("eyemost", single), rel_tol=1e-5)
+    cfg = apply_overrides(load_config(), REPORTED)
+    assert 1 / (1 + 2 * cfg["loss"]["subset"]) == JOINT_SHARE == FUSED_CE  # the weight of the fused cross-entropy in the paper
+
+
+def test_label_loss_of_the_reported_classes():
+    """With train.partitions: decision, a label counts as the reported class around it, however fine it is."""
+    objective, prob = Objective(apply_overrides(load_config(), REPORTED), TASKS), torch.tensor([[0.1, 0.15, 0.2, 0.25, 0.3]])
+    for task, label, block in (("dr", (2,), (1, 2, 3)), ("dr", (1, 2, 3), (1, 2, 3)), ("dr", (4,), (4,)), ("dme", (3,), (0, 3, 4)), ("dme", (1, 2), (1, 2))):
+        y = torch.zeros(1, 5)
+        y[:, list(label)] = 1.0
+        loss, labelled = objective._label_loss([SoftmaxOpinion(prob)], y, objective.spaces[task], None, torch.zeros(()))
+        assert labelled.item() and math.isclose(loss.item(), -math.log(prob[0, list(block)].sum()), rel_tol=1e-5)
+    assert not objective._label_loss([SoftmaxOpinion(prob)], torch.ones(1, 5), objective.spaces["dr"], None, torch.zeros(()))[1].item()
+
+
+def test_every_run_of_eyemost_scores_the_reported_classes(cfg):
+    runs = {n: o for group in GROUPS.values() for n, o in group.items() if o.get("model.fusion", "").startswith("eyemost")}
+    assert set(runs) == {"published_eyemost", "published_eyemost_10", "check_eyemost_no_ranking"}
+    assert all(o["train.partitions"] == "decision" for o in runs.values())
+    with pytest.raises(ValueError, match="reported classes"):
+        build_model(apply_overrides(cfg, {"model.fusion": "eyemost"}), {"fundus": 8, "oct": 8})
 
 
 def test_prototype_similarity_and_choice():
@@ -340,7 +428,7 @@ def test_focus_runs_with_its_anchor(cfg, store, tokens, anchor_files):
 
 def test_building_a_published_model_from_the_configuration(cfg, tokens):
     for kind in PUBLISHED:
-        model = build_model(apply_overrides(cfg, {"model.fusion": kind}), tokens.dims)
+        model = build_model(apply_overrides(cfg, settings_of(kind)), tokens.dims)
         assert type(model).__name__.lower().startswith(kind[:4]) and not hasattr(model, "fusion")
     assert isinstance(build_model(apply_overrides(cfg, {"model.fusion": "focus"}), tokens.dims), Focus)
     assert isinstance(tokens, TokenSource) and DEVICE.type in ("cuda", "cpu")

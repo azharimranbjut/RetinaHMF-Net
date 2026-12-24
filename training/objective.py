@@ -44,6 +44,8 @@ class Objective:
         self.spaces = {name: SPACES[name] for name in tasks}
         if self.family == "finest":
             self.spaces = {k: LabelSpace(s.name, s.classes, s.partitions[:1], s.decision, s.ordinal) for k, s in self.spaces.items()}
+        elif self.family == "decision":
+            self.spaces = {k: LabelSpace(s.name, s.classes, (s.decision,), s.decision, s.ordinal) for k, s in self.spaces.items()}
         elif self.family not in ("scheme", "label", "set"):
             raise ValueError(f"unknown train.partitions: {self.family}")
 

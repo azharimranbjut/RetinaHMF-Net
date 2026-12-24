@@ -48,6 +48,8 @@ def build_model(cfg: dict, token_dims: dict[str, int] | None = None) -> nn.Modul
     else:
         raise ValueError(f"unknown model.init: {m['init']}")
     encoder = DualEncoder(*parts, m["dim"])
+    if m["fusion"].startswith("eyemost") and cfg["train"]["partitions"] != "decision":
+        raise ValueError("EyeMoSt+ knows only the reported classes, so it needs train.partitions: decision")
     if m["fusion"] in PUBLISHED_MODELS:
         return PUBLISHED_MODELS[m["fusion"]](encoder, tasks, m)
     return RetinaHMF(encoder, tasks, m) if m["fusion"] == "evidence" else BaselineModel(encoder, tasks, m)

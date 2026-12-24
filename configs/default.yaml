@@ -84,7 +84,8 @@ train:                       # stage 3, fusion
   pairing: true              # false = the same eyes, but every image as a separate sample
   unpaired: true             # HSL: add unpaired data to the joint stage
   partitions: scheme         # HSL: scheme = partitions that every label of the dataset resolves (a proper score),
-                             # label = those that each label resolves (biased), set = partial-label likelihood, finest = exact labels only
+                             # label = those that each label resolves (biased), set = partial-label likelihood, finest = exact labels only,
+                             # decision = only the reported classes, for a model that does not know finer ones
   subset_training: true      # MMRD
   reliability_share: 0.25    # part of the training patients that only teaches the reliability, after the network is finished;
                              # 0 = every patient teaches both at once, so that the network already knows the eyes it is judged on

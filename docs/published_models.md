@@ -20,6 +20,7 @@ Common to all four (the FAIR protocol of the study)
 EyeMoSt+ (Zou et al., Med Image Anal 2024): per modality and task NIG heads (gamma, delta, alpha, beta) -> Student's t; fusion of the two
   Student's t distributions (its Eq. for u_F, Sigma_F, v_F); probabilities softmax(u). Losses: NIG-NLL + 0.01 eta CE per modality, St-NLL on pairs,
   confidence ranking loss weight 10 summed over the batch; divided by lambda_F = 0.5 so that the study's label loss replaces its CE with weight 1.
+  Two of these settings were wrong and were corrected before any result was read, see the second amendment below.
 IMDR (Liu et al., AAAI 2025): class proxies (Gaussian, 750 samples, mean of the 150 most similar), product of experts with Gaussian prior,
   shared q/k/v projector, cross-attention of the fused sample plus self-attention per modality, CLUB mutual information (0.001), proxy loss (0.5 per modality),
   KL to N(0,1) 0.01, teacher (both images) and student (one image) trained together, feature and logit distillation (tau 2, weight 1).
@@ -68,3 +69,28 @@ models when they were made.
 - The tests start only when all four models have all seeds, because the correction counts all four.
 - The tables show the standard deviation over the seeds. The runs with a tenth of the pairs enter the table with other decisions of
   the analysis (`CHOICES`), without p-values.
+
+### Second amendment, 2026-12-24, 18:50: EyeMoSt+ corrected, all of its runs repeated
+
+An independent check of the code against the paper found two errors in the settings of EyeMoSt+ written above. Nobody had read a
+test result of the published models when they were corrected. The first 30 runs of this model were set aside unread.
+
+- The model had one Student's t distribution for each of the five fine classes, and NPDR is the sum of three of them. Its likelihoods
+  pull the locations to 0 and 1, and with such locations the sum of three classes always beats a single one. Even a perfectly trained
+  model would have called every eye NPDR.
+- With coarse labels most targets were unknown, and nearly all known ones were 0. For DME, the likelihood of the photograph and of the
+  fused answer never saw a target of 1, so the degrees of freedom could not measure confidence.
+- Correction: one distribution for each reported class, three for DR and two for DME, as in the paper. Every label then gives the
+  targets of all classes. The label loss scores the same classes (`train.partitions: decision`), because the cuts between finer grades
+  have no meaning for a model without them. The model therefore learns nothing from the finer DR grades of the unpaired images.
+- The own terms of the model weighed about four times too much against the cross-entropy of the fused answer, because this answer gets
+  only a part of the label loss. They are now scaled in every step by the share of the pairs in the labelled eyes, which restores the
+  published ratio.
+- The ranking loss keeps its published weight of 10. It has the largest gradient by far, in the paper as well. One more set of
+  15 runs, `check_eyemost_no_ranking`, leaves it out, so that a weak result cannot be put down to this loss unnoticed. It is reported
+  without a test and does not enter any family.
+
+Adaptations that stay: an eye with one image gets the distribution of this image, while the paper sets the missing input to zero and
+still fuses. Where the released code differs from the equations of the paper, the equations were followed. All methods are judged by
+their class probabilities, so the uncertainty that the paper derives from the fused scale is not scored. Before the calibration these
+probabilities are close to each other by construction, because the locations lie near 0 and 1.

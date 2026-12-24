@@ -13,8 +13,8 @@ code; FOCUS does not state its weights, and all three are 0.1 here.
 
 Changes that this study needs, the same for every model:
   * A label is the set of classes that it allows. A class prototype is compared with the most
-    similar allowed class, regression targets are used only where the label fixes them, and a
-    missing label adds no term.
+    similar allowed class, and a missing label adds no term. The regression of EyeMoSt+ needs the
+    value of every class, so this model has only the reported classes, which every label settles.
   * No label enters a forward pass whose answer is scored. The prototype that guides a fusion is the
     most similar one, in training as well as in the test. The label decides only in the losses.
   * B-scans of a volume are weighted by the slice attention of the study.
@@ -29,7 +29,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from losses.evidential_loss import masked_mean, partition_nll_softmax
+from losses.evidential_loss import masked_mean
 from losses.label_space import SPACES
 
 from .backbone import DualEncoder, Tokens
@@ -125,6 +125,7 @@ class PublishedModel(nn.Module):
 # ------------------------------------------------------------------------------------------ EyeMoSt+
 
 ETA_WEIGHT, FUSED_CE, RANKING = 0.01, 0.5, 10.0  # weights of the modulated cross-entropy, the fused cross-entropy and the ranking loss
+JOINT_SHARE = 0.5  # of the answer from both images in the label loss of a pair, see loss.subset
 
 
 class NormalInverseGamma(nn.Module):
@@ -181,16 +182,31 @@ def student_nll(y: torch.Tensor, location, scale, freedom) -> torch.Tensor:
 class EyeMoStPlus(PublishedModel):
     """EyeMoSt+: every image gives a Student's t distribution per class, and the two are fused.
 
-    Its loss is divided by the weight 0.5 of the fused cross-entropy, which the label loss of the
-    study replaces. The other terms are the likelihoods, the cross-entropy weighted by the evidence
-    and the ranking loss, which keeps the confidence of a correct image below that of the pair.
+    The classes are those of the report, three for DR and two for DME. The likelihoods regress every class
+    to 0 or 1, and only for these classes does each label give all values. Finer classes would also lose the
+    decision: with locations of 0 and 1, three summed NPDR grades always beat a single class. The runs set
+    ``train.partitions: decision``, so that the label loss scores the same classes. The probability of a class
+    is stored in the first of its fine classes, which leaves the calibration as it is for a softmax.
+
+    The own terms are the likelihoods, the cross-entropy weighted by the evidence and the ranking loss, which
+    keeps the confidence of a correct image below that of the pair. The label loss of the study replaces the
+    cross-entropy of the fused answer. Single images and unpaired eyes take a part of that loss, so the own
+    terms are scaled to keep their published weight against the cross-entropy of the fused answer.
     """
+
+    ranking = RANKING
 
     def __init__(self, encoder: DualEncoder, tasks: tuple[str, ...], cfg: dict) -> None:
         super().__init__(encoder, tasks, cfg)
-        self.heads = nn.ModuleDict({
-            t: nn.ModuleList(NormalInverseGamma(encoder.dim, self.classes[t]) for _ in MODALITIES) for t in self.tasks
-        })
+        self.heads = nn.ModuleDict()
+        for t in self.tasks:
+            blocks = SPACES[t].decision
+            members, first = torch.zeros(len(blocks), self.classes[t]), torch.zeros(len(blocks), self.classes[t])
+            for own, block in enumerate(blocks):
+                members[own, list(block)], first[own, block[0]] = 1.0, 1.0
+            self.register_buffer(f"members_{t}", members, persistent=False)  # the fine classes of every class (J, K)
+            self.register_buffer(f"first_{t}", first, persistent=False)
+            self.heads[t] = nn.ModuleList(NormalInverseGamma(encoder.dim, len(blocks)) for _ in MODALITIES)
 
     def answers(self, tokens: Tokens, batch: dict) -> tuple[dict, dict]:
         pooled = [tokens.pooled(tokens.fundus, 0), tokens.pooled(tokens.oct, 1)]
@@ -200,34 +216,43 @@ class EyeMoStPlus(PublishedModel):
             nig = [head(x) for head, x in zip(heads, pooled)]
             single = [student_t(*parameters) for parameters in nig]
             fused = fuse_students(*single)
-            prob = [s[0].softmax(-1) for s in (*single, fused)]
+            own = [s[0].softmax(-1) for s in (*single, fused)]
+            prob = [p @ self.get_buffer(f"first_{t}") for p in own]
             uniform = torch.full_like(prob[0], 1.0 / self.classes[t])
             alone = [torch.where(on[:, m, None] > 0, prob[m], uniform) for m in MODALITIES]
             pair = (on > 0).all(-1)
             full = torch.where(pair[:, None], prob[2], torch.where(on[:, :1] > 0, alone[0], alone[1]))
             out[t] = (full, alone[0], alone[1])
             if self.training:
-                losses[f"eyemost_{t}"] = self._loss(t, batch[t], batch[f"{t}_scheme"], on > 0, pair, nig, fused, prob)
+                allowed = batch[t] @ self.get_buffer(f"members_{t}").T > 0
+                losses[f"eyemost_{t}"] = self._loss(allowed, batch["weight"], on > 0, pair, nig, fused, own)
         return out, losses
 
-    def _loss(self, task: str, y: torch.Tensor, scheme: torch.Tensor, on: torch.Tensor, pair: torch.Tensor, nig, fused, prob) -> torch.Tensor:
-        allowed, labelled = allowed_classes(y)
-        exact = allowed.sum(-1, keepdim=True) == 1
-        target, known = allowed.float(), ~allowed | exact  # the value of a class is known if the label excludes it or names it alone
+    def _loss(self, allowed: torch.Tensor, weight: torch.Tensor, on: torch.Tensor, pair: torch.Tensor, nig, fused, prob) -> torch.Tensor:
+        """``allowed`` (B, J) flags the classes that a label leaves open: one, or all of them if the label is missing."""
+        labelled = allowed.sum(-1) == 1
+        target, known = allowed.float(), labelled[:, None].expand_as(allowed)
         total = 0.0
         for m in MODALITIES:
             gamma, delta, alpha, beta = nig[m]
             total = total + masked_mean(nig_nll(target, gamma, delta, alpha, beta), known & on[:, m, None])
-            nll, scored = partition_nll_softmax(prob[m], y, SPACES[task], scheme)
+            cross_entropy = -(target * prob[m].clamp_min(1e-7).log()).sum(-1)
             eta = (alpha + delta + 1.0 / beta).mean(-1)
-            total = total + ETA_WEIGHT * masked_mean(eta * nll, scored & on[:, m])
+            total = total + ETA_WEIGHT * masked_mean(eta * cross_entropy, labelled & on[:, m])
         total = total + masked_mean(student_nll(target, *fused), known & pair[:, None])
         confidence = [p.amax(-1) for p in prob]
         ranking = sum(
-            (F.relu(confidence[m] - confidence[2]) * allowed.gather(-1, prob[m].argmax(-1, keepdim=True)).squeeze(-1) * labelled * pair).sum()
+            (F.relu(confidence[m] - confidence[2]) * target.gather(-1, prob[m].argmax(-1, keepdim=True)).squeeze(-1) * (labelled & pair)).sum()
             for m in MODALITIES
         )
-        return (total + RANKING * ranking) / FUSED_CE
+        pairs = masked_mean(pair.float(), weight * (labelled & on.any(-1)))  # their part of the rows that the label loss averages
+        return JOINT_SHARE * pairs / FUSED_CE * (total + self.ranking * ranking)
+
+
+class EyeMoStNoRanking(EyeMoStPlus):
+    """A check of the comparison: the ranking loss has the largest gradient by far, so a weak result could come from this loss alone."""
+
+    ranking = 0.0
 
 
 # ------------------------------------------------------------------------------- prototypes of a class
@@ -724,4 +749,4 @@ class Focus(PublishedModel):
         return {"logits": (weight * logits).sum(-1).float(), "general": general, "specific": specific, "anchor": anchor, "fused": fused, "weight": weight}
 
 
-MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus}
+MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus, "eyemost_no_ranking": EyeMoStNoRanking}

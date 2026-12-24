@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from evaluation.calibration import rescale
+from experiments.run_experiments import REPORTED
 from explainability import explain
 from losses.label_space import VIEWS, aggregate
 from models.build import build_model
@@ -88,7 +89,7 @@ def test_recorded_steps_train_the_same_network(cfg, store, tokens, fusion):
     states = []
     for record, seed in ((False, 0), (True, 0), (True, 1)):
         short = apply_overrides(cfg, {"train.steps": 40, "train.validate_every": 40, "train.reliability_steps": 20, "model.dropout": 0.2,
-                                      "model.fusion": fusion, "train.record": record})
+                                      "model.fusion": fusion, "train.record": record} | (REPORTED if fusion == "eyemost" else {}))
         seed_everything(0)
         model = build_model(short, tokens.dims)
         start = {name: x.clone().to(DEVICE) for name, x in model.state_dict().items()}

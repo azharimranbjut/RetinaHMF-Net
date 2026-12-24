@@ -62,8 +62,11 @@ FUSION_RULES = ("concat", "gated", "bilinear", "cross_attention", "transformer",
 FEW = {"train.paired_fraction": 0.1}
 
 
+REPORTED = {"train.partitions": "decision"}  # EyeMoSt+ knows only the reported classes, so its label loss scores these
+
+
 def published(*kinds: str) -> dict[str, dict]:
-    runs = {f"published_{kind}": FAIR | {"model.fusion": kind} for kind in kinds}
+    runs = {f"published_{kind}": FAIR | (REPORTED if kind == "eyemost" else {}) | {"model.fusion": kind} for kind in kinds}
     return runs | {f"{name}_10": overrides | FEW for name, overrides in runs.items()}
 FRACTIONS = (0.0, 0.1, 0.25, 0.5)
 # Curve label -> (overrides, name of the finished run that is its 100 % point).
@@ -150,6 +153,7 @@ GROUPS: dict[str, dict[str, dict]] = {
     },
     "published": published("eyemost", "imdr", "edrl"),
     "focus": published("focus"),
+    "published_check": {"check_eyemost_no_ranking": FAIR | REPORTED | {"model.fusion": "eyemost_no_ranking"}},  # no tests, only a row of a table
     "endtoend": {
         "endtoend_concat": CONVENTIONAL | {"model.fusion": "concat"},
         "endtoend_early": CONVENTIONAL | {"model.fusion": "early"},  # channel stacking needs both images of an eye
