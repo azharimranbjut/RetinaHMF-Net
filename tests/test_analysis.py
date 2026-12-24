@@ -428,7 +428,8 @@ def test_every_table_is_written(cfg):
     assert main["Method"].tolist() == [names[0], *names[2:]] and main.iloc[1:].notna().all(axis=None)
     assert len(tests) == len(analyse.PUBLISHED_PAIRS) and tests.notna().all(axis=None)
     assert len(tests) == len(tests.drop_duplicates(["Paired patients", "Images", "First", "Second"])) and set(tests["Second"]) == set(names[2:])
-    assert set(pd.read_csv(folder / "03e_published.csv")["Model"]) == {n.split(",")[0] for n in names[2:]}
+    settings = pd.read_csv(folder / "03e_published.csv")
+    assert {name for row in settings["Model"] for name in row.split(", ")} == {n.split(",")[0] for n in names[2:]} and settings.notna().all(axis=None)
     efficiency = pd.read_csv(folder / "11_efficiency.csv")
     assert len(efficiency) == 2 * len(CURVES) and efficiency["0% pairs"].isna().sum() == 2 * len(WITHOUT_ZERO)
     cuts = pd.read_csv(folder / "11b_level_cuts.csv")

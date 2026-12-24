@@ -8,6 +8,7 @@ import torch
 from torch.distributions import Normal, StudentT, kl_divergence
 
 from evaluation.calibration import rescale
+from experiments.measure_complexity import fused_answer
 from experiments.run_experiments import GROUPS, REPORTED
 from losses.label_space import SPACES, aggregate
 from models.backbone import DualEncoder, Tokens
@@ -16,7 +17,7 @@ from models.build import build_model
 from models.encoders import PrecomputedTokens
 from models.published import (
     FUSED_CE, JOINT_SHARE, PUBLISHED, AnchorFusion, ClassProxies, Club, Focus, central_moments, class_relation, correlation_loss, fuse_students, grounding,
-    js_logits, kl_rows, multi_kernel_mmd, nig_nll, prototype_loss, student_nll, student_t,
+    js_logits, kl_rows, multi_kernel_mmd, nig_nll, prototype_loss, rows_of_tokens, student_nll, student_t,
 )
 from models.uncertainty_fusion import SoftmaxOpinion
 from tests.conftest import DEVICE
@@ -75,6 +76,10 @@ def show(batch, keep):
         "shown": keep, "available": keep.float(), "slice_mask": slices,
         "fundus": batch["fundus"] * keep[:, 0, None, None], "oct": batch["oct"] * slices[:, :, None, None],
     }
+
+
+def rows_of_batch(batch, rows):
+    return {k: v[rows] for k, v in batch.items()}
 
 
 def same(a, b, rows=slice(None), atol=1e-4):
@@ -153,6 +158,22 @@ def test_a_modality_without_labels_has_no_vote(kind):
     assert torch.allclose(full.tasks["dr"].full.prob, full.tasks["dr"].fundus.prob, atol=1e-5)
     assert torch.allclose(full.tasks["dr"].full.prob, blind.tasks["dr"].full.prob, atol=1e-5)
     assert not torch.allclose(full.tasks["dme"].full.prob[:4], blind.tasks["dme"].full.prob[:4], atol=1e-3)
+
+
+@pytest.mark.parametrize("kind", PUBLISHED)
+def test_the_measured_cost_belongs_to_the_answer_of_the_pair(kind):
+    """measure_complexity skips the answers from each image alone; what it computes must be the stored answer from both."""
+    batch = inputs_for(kind, token_batch())
+    pair = rows_of_batch(batch, batch["shown"].all(1))
+    model = model_of(kind).eval()
+    with torch.no_grad():
+        full, measured = model(pair).tasks, fused_answer(model, pair)
+    for i, t in enumerate(TASKS):
+        if kind == "eyemost":
+            prob = measured.tasks[t].full.prob
+        else:
+            prob = (measured["logits"][:, model.slices[t]] if kind == "focus" else measured[i]["logits"]).softmax(-1)
+        assert len(prob) > 1 and torch.allclose(prob, full[t].full.prob, atol=1e-5), t
 
 
 # ----------------------------------------------------------------------------------------------- formulas
@@ -291,7 +312,7 @@ def test_prototype_similarity_and_choice():
 def test_prototype_divergence_is_the_kl_to_the_standard_normal():
     proxies = ClassProxies(4, 6, samples=10, top=2, seed=0)
     mean, std = proxies.gaussians()
-    expected = kl_divergence(Normal(mean, std), Normal(torch.zeros(6), torch.ones(6))).sum(-1).mean()
+    expected = kl_divergence(Normal(mean, std), Normal(torch.zeros(6), torch.ones(6))).mean(-1).sum()  # the reduction of the released code
     assert torch.allclose(proxies.divergence(), expected, atol=1e-5)
 
 
@@ -335,6 +356,107 @@ def test_distillation_terms():
     m = 0.5 * (p + q)
     expected = 0.5 * ((p * (p / m).log()).sum(-1) + (q * (q / m).log()).sum(-1))
     assert torch.allclose(js_logits(a, b), expected.mean(), atol=1e-6)
+
+
+def pairs_of(kind):
+    """A model, its batch and the tokens of the four eyes with both images."""
+    model, batch = model_of(kind), without_last_token(token_batch())
+    return model, batch, rows_of_tokens(model.encode(batch), torch.arange(4))
+
+
+def test_imdr_shared_feature_starts_with_equal_shares():
+    """A query that prefers nothing gives the fused sample and each image the same weight."""
+    model, _, tokens = pairs_of("imdr")
+    network, values = model.eval().teacher["dr"], []
+    with torch.no_grad():
+        network.qkv.weight[:DIM] = 0.0
+        hook = network.qkv.register_forward_hook(lambda module, inputs, output: values.append(output.chunk(3, -1)[2]))
+        shared = network(tokens, (True, True))["shared"]
+        hook.remove()
+        sample, fundus, scans = values
+        of_scans = (tokens.oct_bias.softmax(-1)[:, :, None] * scans).sum(1)
+        assert torch.allclose(shared, network.out((sample[:, 0] + fundus.mean(1) + of_scans) / 3), atol=1e-5)
+
+
+def test_imdr_student_rebuilds_the_missing_image():
+    model, _, tokens = pairs_of("imdr")
+    student = model.eval().student["dr"]
+    with torch.no_grad():
+        for m, on in enumerate(((True, False), (False, True))):
+            feature = student(tokens, on)["images"][1 - m]
+            assert (feature.abs().sum(-1) > 0).all() and feature.std(0).sum() > 0  # it follows the image that is there
+    assert model.teacher["dr"].rebuild is None
+
+
+def test_imdr_distillation_by_hand():
+    model, batch, _ = pairs_of("imdr")
+    ask = lambda key, part, on: (model.teacher if key == "both" else model.student)["dme"](part, on)
+    _, results = model.answer_by_rows("dme", model.encode(batch), batch, ask)
+    losses = model._losses("dme", batch["dme"], model.usable("dme", batch), results)
+
+    def relation(logits):
+        return [(torch.stack([torch.cosine_similarity(logits[:, c], logits[:, k], dim=0) for k in range(logits.shape[1])]) / 4.0).softmax(0) for c in range(logits.shape[1])]
+
+    teacher, student = relation(results["both"]["logits"]), relation(results[0]["logits"][:4])  # rows 0 to 3 have both images
+    expected = sum((a * (a / b).log()).sum() for a, b in zip(teacher, student))  # Eq. 2, a sum over the classes
+    assert torch.allclose(losses["imdr_relation_0"], 0.5 * expected, atol=1e-5)
+    teacher, student = (r["features"][:4].div(4.0).softmax(-1) for r in (results["both"], results[0]))
+    assert torch.allclose(losses["imdr_feature_0"], 0.5 * (teacher * (teacher / student).log()).sum(-1).mean(), atol=1e-6)  # Eq. 1, a mean over the eyes
+    distillation = sum(value for name, value in losses.items() if name.startswith(("imdr_feature", "imdr_relation")))
+    reached = torch.autograd.grad(distillation, [*model.teacher.parameters(), *model.student["dme"].parameters()], allow_unused=True)
+    count = len(list(model.teacher.parameters()))
+    assert all(g is None for g in reached[:count]) and any(g is not None for g in reached[count:])  # only the student learns from it
+
+
+@pytest.mark.parametrize("kind", ["imdr", "edrl"])
+def test_own_losses_are_scaled_by_the_part_of_the_answers_from_both_images(kind):
+    """The factor is the weight that the label loss of the study itself gives to these answers."""
+    model, batch = model_of(kind).train(), without_last_token(token_batch())
+    labels = torch.zeros(6, 5)
+    labels[:, 1], labels[3] = 1.0, 1.0  # row 3 has no label
+    batch = batch | {"dr": labels, "weight": torch.tensor([1.0, 1.0, 2.0, 1.0, 3.0, 1.0])}  # rows 0 to 3 have both images
+    scaled = model.scaled("dr", batch, {"first": torch.tensor(2.0)})
+    assert set(scaled) == {"first_dr"} and torch.allclose(scaled["first_dr"], torch.tensor(2.0 * 0.5 * 4 / 8))
+
+    objective = Objective(apply_overrides(load_config(), settings_of(kind)), TASKS)
+    from_both = torch.stack([torch.tensor([1.0, 1, 1, 1, 0, 0]), torch.zeros(6), torch.zeros(6)])  # a loss of one for these answers only
+    objective._label_loss = lambda answers, y, *_: (from_both, y.amin(-1) == 0)
+    assert torch.allclose(objective.label_losses(model(batch), batch, 1.0)["dr"], scaled["first_dr"] / 2.0)
+
+
+def test_edrl_both_branches_answer_with_the_point_of_one_class():
+    model, _, tokens = pairs_of("edrl")
+    network, asked = model.eval().network["dr"], []
+    for m, similarity in enumerate(([0.0, 0.6, 0.5, 0.0, 0.0], [0.0, 0.1, 0.5, 0.0, 0.0])):
+        points = network.points[m]
+        points.similarity = lambda direction, row=torch.tensor(similarity): row.expand(len(direction), -1)
+        points.draw = lambda chosen, draw=points.draw: (asked.append(chosen), draw(chosen))[1]
+    with torch.no_grad():
+        network("both", tokens, (True, True))
+        assert len(asked) == 2 and all((chosen == 2).all() for chosen in asked)  # the photograph alone would choose class 1
+        for m, on in enumerate(((True, False), (False, True))):
+            one = network(m, tokens, on)
+            assert len(one["common"]) == len(one["unique"]) == 2 and (one["common"][1 - m].abs().sum(-1) > 0).all()
+
+
+def test_edrl_statistics_belong_to_the_images_shown():
+    model, _, tokens = pairs_of("edrl")
+    network = model.train().network["dr"]
+    for key, on in (("both", (True, True)), (0, (True, False)), (1, (False, True))):
+        before = {name: norm.running_mean.clone() for name, norm in network.norm.items()}
+        network(key, tokens, on)
+        assert {name for name, norm in network.norm.items() if not torch.equal(norm.running_mean, before[name])} == {f"{key}_0", f"{key}_1"}
+
+
+def test_edrl_self_distillation_teaches_both_answers():
+    model, batch, _ = pairs_of("edrl")
+    _, results = model.train().answer_by_rows("dr", model.encode(batch), batch, model.network["dr"])
+    losses = model._losses("dr", batch["dr"], model.usable("dr", batch), results)
+    for answer in (results["both"], results[0]):
+        assert all(g.abs().sum() > 0 for g in torch.autograd.grad(losses["edrl_distil_0"], [answer["features"], answer["logits"]], retain_graph=True))
+    x, y = torch.randn(8, 5, requires_grad=True), torch.randn(8, 5, requires_grad=True)
+    a, b = torch.autograd.grad(multi_kernel_mmd(x, y), (x, y))
+    assert abs((x * a).sum() + (y * b).sum()) < 1e-5 < a.abs().sum()  # longer features do not lower the discrepancy
 
 
 def test_edrl_correlation_and_discrepancy():

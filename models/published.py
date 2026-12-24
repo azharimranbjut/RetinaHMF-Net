@@ -8,13 +8,18 @@
 Each follows the equations of its paper and, where the paper leaves something open, its released
 code. No code was copied. Every model keeps the frozen encoders, the adapters, the training images,
 the label losses, the number of steps and the calibration of all other methods, so that only the
-network after the adapters and its own losses differ. These losses keep the weights of the paper or
-code; FOCUS does not state its weights, and all three are 0.1 here.
+network after the adapters and its own losses differ. The label loss of the study replaces the
+cross-entropy of the paper. The own losses keep the weights of the paper or, where it states none, of
+its code. Two choices are made here: the Jensen-Shannon divergence of EDRL, which its code switches
+off, has the weight 1, and the three weights of FOCUS, which has no code and does not state them, are 0.1.
 
 Changes that this study needs, the same for every model:
   * A label is the set of classes that it allows. A class prototype is compared with the most
     similar allowed class, and a missing label adds no term. The regression of EyeMoSt+ needs the
     value of every class, so this model has only the reported classes, which every label settles.
+  * The label loss scores the answers from each image alone and the unpaired eyes too, so the answers
+    from both images take only a part of it. The own losses of EyeMoSt+, IMDR and EDRL are scaled by
+    this part (``pair_share``) and so keep their published weight against the cross-entropy of these answers.
   * No label enters a forward pass whose answer is scored. The prototype that guides a fusion is the
     most similar one, in training as well as in the test. The label decides only in the losses.
   * B-scans of a volume are weighted by the slice attention of the study.
@@ -58,6 +63,17 @@ def allowed_classes(y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return allowed, ~allowed.all(-1)
 
 
+JOINT_SHARE = 0.5  # of the answer from both images in the label loss of a pair, see loss.subset
+
+
+def pair_share(on: torch.Tensor, labelled: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Weight that the cross-entropy of the answers from both images has in the label loss of a batch.
+
+    ``on`` (B, 2) flags the images of every eye, ``labelled`` (B,) the eyes that the label loss averages.
+    """
+    return JOINT_SHARE * masked_mean(on.all(-1).float(), weight * (labelled & on.any(-1)))
+
+
 def fill(base: torch.Tensor, rows: torch.Tensor, prob: torch.Tensor) -> torch.Tensor:
     """``base`` with the given rows replaced by the answers of a network that saw only these rows."""
     return base.index_copy(0, rows, prob) if len(rows) else base
@@ -98,6 +114,12 @@ class PublishedModel(nn.Module):
     def answers(self, tokens: Tokens, batch: dict) -> tuple[dict[str, tuple], dict[str, torch.Tensor]]:
         raise NotImplementedError
 
+    def scaled(self, task: str, batch: dict, own: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """The own losses of a task with their published weight against the cross-entropy of the answers from both images."""
+        on = batch["available"] * self.support.mask[self.tasks.index(task), :2] > 0  # on the device, unlike ``usable``
+        share = pair_share(on, allowed_classes(batch[task])[1], batch["weight"])
+        return {f"{name}_{task}": share * value for name, value in own.items()}
+
     def answer_by_rows(self, task: str, tokens: Tokens, batch: dict, network) -> tuple[tuple, dict]:
         """Ask ``network(key, tokens, on)`` separately about the eyes with both images, with fundus and with OCT.
 
@@ -125,7 +147,6 @@ class PublishedModel(nn.Module):
 # ------------------------------------------------------------------------------------------ EyeMoSt+
 
 ETA_WEIGHT, FUSED_CE, RANKING = 0.01, 0.5, 10.0  # weights of the modulated cross-entropy, the fused cross-entropy and the ranking loss
-JOINT_SHARE = 0.5  # of the answer from both images in the label loss of a pair, see loss.subset
 
 
 class NormalInverseGamma(nn.Module):
@@ -245,8 +266,7 @@ class EyeMoStPlus(PublishedModel):
             (F.relu(confidence[m] - confidence[2]) * target.gather(-1, prob[m].argmax(-1, keepdim=True)).squeeze(-1) * (labelled & pair)).sum()
             for m in MODALITIES
         )
-        pairs = masked_mean(pair.float(), weight * (labelled & on.any(-1)))  # their part of the rows that the label loss averages
-        return JOINT_SHARE * pairs / FUSED_CE * (total + self.ranking * ranking)
+        return pair_share(on, labelled, weight) / FUSED_CE * (total + self.ranking * ranking)
 
 
 class EyeMoStNoRanking(EyeMoStPlus):
@@ -287,9 +307,12 @@ class Prototypes(nn.Module):
         return mean, std, mean + std * torch.randn_like(mean) if self.training else mean
 
     def divergence(self) -> torch.Tensor:
-        """KL divergence to the standard normal distribution, summed over dimensions, mean over classes."""
+        """KL divergence to the standard normal distribution, sum over the classes and mean over the dimensions.
+
+        The papers of IMDR and EDRL do not mention this term. Their released code has it and reduces it in this way.
+        """
         mean, std = self.gaussians()
-        return 0.5 * (std**2 + mean**2 - 1.0 - 2.0 * std.log()).sum(-1).mean()
+        return 0.5 * (std**2 + mean**2 - 1.0 - 2.0 * std.log()).mean(-1).sum()
 
 
 class ClassProxies(Prototypes):
@@ -325,8 +348,9 @@ def direction_of(tokens: torch.Tensor, reader, modality: int) -> torch.Tensor:
 def prototype_loss(own: torch.Tensor, others: torch.Tensor | None, y: torch.Tensor) -> torch.Tensor:
     """Similarity to the wrong classes minus similarity to the right one, mean over the labelled rows.
 
-    ``own`` (B, K) are the similarities to the points of the same modality. With ``others``, those of
-    the other modality, all its classes count as wrong, as in Eq. 1 of EDRL.
+    ``own`` (B, K) are the similarities to the points of the same modality. With ``others``, those of the
+    other modality, all its classes are negatives as well. For an exact label these are 2K - 1 points, the
+    number in Eq. 1 of EDRL, and the point of the right class in the other modality is one of them.
     """
     allowed, labelled = allowed_classes(y)
     right = own.masked_fill(~allowed, -torch.inf).amax(-1)
@@ -361,7 +385,8 @@ def rows_of_tokens(tokens: Tokens, rows: torch.Tensor) -> Tokens:
 # -------------------------------------------------------------------------------------------------- IMDR
 
 IMDR_POINTS, IMDR_TOP, IMDR_DIM = 750, 150, 256
-MI_WEIGHT, PROXY_WEIGHT, PROXY_KL, IMDR_TAU = 0.001, 1.0, 0.01, 2.0
+MI_WEIGHT, PROXY_WEIGHT, PROXY_KL = 0.001, 1.0, 0.01
+IMDR_TAU = 4.0  # best value in the paper's own test (Fig. 6b); the released code has 2
 
 
 def mlp_norm(dim_in: int, dim_out: int) -> nn.Sequential:
@@ -369,9 +394,12 @@ def mlp_norm(dim_in: int, dim_out: int) -> nn.Sequential:
 
 
 class ImdrNetwork(nn.Module):
-    """IMDR for one task: joint proxies, product of experts and disentangled attention; teacher and student have one each."""
+    """IMDR for one task: joint proxies, product of experts and disentangled attention; teacher and student have one each.
 
-    def __init__(self, dim: int, classes: int, dropout: float, seed: int, heads: int = 8) -> None:
+    A student rebuilds the feature of the missing image from the shared feature and that of its own image.
+    """
+
+    def __init__(self, dim: int, classes: int, dropout: float, seed: int, student: bool = False, heads: int = 8) -> None:
         super().__init__()
         z = IMDR_DIM
         self.heads = heads
@@ -385,6 +413,7 @@ class ImdrNetwork(nn.Module):
         self.log_var = nn.ModuleList(mlp_norm(z, dim) for _ in MODALITIES)
         self.qkv = nn.Linear(dim, 3 * dim, bias=False)  # one projector for the fused sample and both images
         self.out = nn.Linear(dim, dim)
+        self.rebuild = nn.ModuleList(nn.Sequential(nn.Linear(2 * dim, dim), nn.ReLU(), nn.Linear(dim, dim)) for _ in MODALITIES) if student else None
         self.head = nn.Sequential(nn.ReLU(), nn.Linear(3 * dim, 64), nn.ReLU(), nn.Linear(64, classes))
 
     def forward(self, tokens: Tokens, on: tuple[bool, bool]) -> dict:
@@ -399,16 +428,17 @@ class ImdrNetwork(nn.Module):
                 precision, weighted = precision + inverse, weighted + inverse * self.mean[m](point).float()
         mean, std = weighted / precision, precision ** -0.5
         joint = mean + std * torch.randn_like(mean) if self.training else mean
-        q_s, _, _ = self.qkv(joint[:, None]).chunk(3, -1)
-        parts, keys, values, biases = {}, [], [], []
+        q_s, k_s, v_s = self.qkv(joint[:, None]).chunk(3, -1)
+        parts, keys, values, biases = {}, [k_s], [v_s], [joint.new_zeros(len(joint), 1)]
         for m in MODALITIES:
             if on[m]:
                 q, k, v = self.qkv(streams[m]).chunk(3, -1)
                 bias = token_bias(tokens, m)
                 parts[m] = tokens.pooled(self.out(attend(q, k, v, bias, self.heads)), m)
-                keys, values, biases = [*keys, k], [*values, v], [*biases, bias]
+                keys, values = [*keys, k], [*values, v]
+                biases = [*biases, bias - bias.logsumexp(-1, keepdim=True)]  # the sample and each image start with the same weight
         shared = self.out(attend(q_s, torch.cat(keys, 1), torch.cat(values, 1), torch.cat(biases, 1), self.heads))[:, 0]
-        images = [parts.get(m, torch.zeros_like(shared)) for m in MODALITIES]
+        images = [parts[m] if on[m] else self.rebuild[m](torch.cat([shared, parts[1 - m]], -1)) for m in MODALITIES]
         features = torch.cat([shared, *images], -1)
         return {"logits": self.head(features).float(), "features": features, "similarity": similarity, "shared": shared, "images": images}
 
@@ -443,12 +473,12 @@ def class_relation(logits: torch.Tensor, tau: float) -> torch.Tensor:
 
 
 def kl_rows(target: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
-    """Mean over the rows of KL(target || value) for two log-probability matrices; the target gets no gradient."""
-    return (target.detach().exp() * (target.detach() - value)).sum(-1).mean()
+    """KL(target || value) of every row of two log-probability matrices; the target gets no gradient."""
+    return (target.detach().exp() * (target.detach() - value)).sum(-1)
 
 
 class Imdr(PublishedModel):
-    """IMDR: a teacher answers eyes with both images, a student eyes with one; they train together.
+    """IMDR: a teacher answers eyes with both images, a student with the same network eyes with one; they train together.
 
     The student learns from the same labels, the similarity of its features to those of the teacher
     and the relation between the classes in the teacher's logits.
@@ -458,7 +488,7 @@ class Imdr(PublishedModel):
         super().__init__(encoder, tasks, cfg)
         dim, dropout = encoder.dim, cfg["dropout"]
         self.teacher = nn.ModuleDict({t: ImdrNetwork(dim, self.classes[t], dropout, 10 * i) for i, t in enumerate(self.tasks)})
-        self.student = nn.ModuleDict({t: ImdrNetwork(dim, self.classes[t], dropout, 10 * i + 5) for i, t in enumerate(self.tasks)})
+        self.student = nn.ModuleDict({t: ImdrNetwork(dim, self.classes[t], dropout, 10 * i + 5, student=True) for i, t in enumerate(self.tasks)})
         self.shared_images = nn.ModuleDict({t: Club(dim, 2 * dim) for t in self.tasks})  # I(shared, [R_f, R_o])
         self.between_images = nn.ModuleDict({t: Club(dim, dim) for t in self.tasks})     # I(R_f, R_o)
 
@@ -468,8 +498,15 @@ class Imdr(PublishedModel):
             ask = lambda key, part, on, t=t: (self.teacher if key == "both" else self.student)[t](part, on)
             out[t], results = self.answer_by_rows(t, tokens, batch, ask)
             if self.training:
-                losses |= self._losses(t, batch[t], self.usable(t, batch), results)
+                losses |= self.scaled(t, batch, self._losses(t, batch[t], self.usable(t, batch), results))
+                if "both" in results:
+                    losses[f"imdr_mi_fit_{t}"] = self._fit(t, results["both"])
         return out, losses
+
+    def _fit(self, t: str, both: dict) -> torch.Tensor:
+        """Teaches only the two estimators of the mutual information, so it needs no weight against the other losses."""
+        shared, images = both["shared"], both["images"]
+        return self.shared_images[t].fit(shared, torch.cat(images, -1)) + self.between_images[t].fit(images[0], images[1])
 
     def _losses(self, t: str, y: torch.Tensor, usable: torch.Tensor, results: dict) -> dict:
         device, networks, pair = y.device, [self.teacher[t], self.student[t]], usable.all(1)
@@ -483,20 +520,19 @@ class Imdr(PublishedModel):
             proxy.append(sum(prototype_loss(one["similarity"][m], None, y[rows_of(usable[:, m], device)]) for m, one in single.items()) / len(single))
         losses["imdr_proxy"] = PROXY_WEIGHT * sum(proxy) if proxy else y.sum() * 0.0
         if both is None:
-            return {f"{name}_{t}": x for name, x in losses.items()}
+            return losses
         shared, images = both["shared"], both["images"]
-        apart, across = self.shared_images[t], self.between_images[t]
-        both_images = torch.cat(images, -1)
-        losses["imdr_mi"] = MI_WEIGHT * (apart.bound(shared, both_images) + across.bound(images[0], images[1]))
-        losses["imdr_mi_fit"] = apart.fit(shared, both_images) + across.fit(images[0], images[1])
+        losses["imdr_mi"] = MI_WEIGHT * (
+            self.shared_images[t].bound(shared, torch.cat(images, -1)) + self.between_images[t].bound(images[0], images[1])
+        )
         for m, one in single.items():
             place = rows_of(pair[usable[:, m]], device)  # the pairs within the rows of this student answer
             if len(place) == 0:
                 continue
-            feature = kl_rows((both["features"] / IMDR_TAU).log_softmax(-1), (one["features"][place] / IMDR_TAU).log_softmax(-1))
-            relation = kl_rows(class_relation(both["logits"], IMDR_TAU), class_relation(one["logits"][place], IMDR_TAU))
+            feature = kl_rows((both["features"] / IMDR_TAU).log_softmax(-1), (one["features"][place] / IMDR_TAU).log_softmax(-1)).mean()
+            relation = kl_rows(class_relation(both["logits"], IMDR_TAU), class_relation(one["logits"][place], IMDR_TAU)).sum()  # over the classes, Eq. 2
             losses[f"imdr_feature_{m}"], losses[f"imdr_relation_{m}"] = 0.5 * feature, 0.5 * relation  # mean over the two incomplete inputs
-        return {f"{name}_{t}": x for name, x in losses.items()}
+        return losses
 
 
 # -------------------------------------------------------------------------------------------------- EDRL
@@ -523,38 +559,43 @@ class GuidedAttention(nn.Module):
 
 
 class EdrlNetwork(nn.Module):
-    """EDRL for one task: essence points, then common and unique features of the images."""
+    """EDRL for one task: essence points, then common and unique features of both images.
+
+    The points are learned, so both branches answer in any case. The branch of a missing image reads one empty token.
+    """
 
     def __init__(self, dim: int, classes: int, seed: int) -> None:
         super().__init__()
+        guide = lambda: nn.Sequential(nn.Linear(dim, dim), nn.ReLU(), nn.Linear(dim, dim))
         self.points = nn.ModuleList(EssencePoints(classes, dim, EDRL_POINTS, EDRL_TOP, seed + m) for m in MODALITIES)
         self.project = nn.ModuleList(nn.Linear(dim, 2 * dim) for _ in MODALITIES)  # one half unique, one half common
-        self.guide = nn.Linear(dim, dim)
+        self.guide_unique, self.guide_common = nn.ModuleList(guide() for _ in MODALITIES), guide()
         self.unique = nn.ModuleList(GuidedAttention(dim) for _ in MODALITIES)
         self.common = nn.ModuleList(GuidedAttention(dim) for _ in MODALITIES)
+        # The released code normalizes the unique features over the batch. The answers from both images, from the
+        # photograph and from OCT have statistics of their own, because one training step computes them apart.
+        self.norm = nn.ModuleDict({f"{key}_{m}": nn.BatchNorm1d(dim, affine=False) for key in ("both", *MODALITIES) for m in MODALITIES})
         self.head = nn.Sequential(nn.ReLU(), nn.Linear(3 * dim, 64), nn.ReLU(), nn.Linear(64, classes))
 
-    def forward(self, tokens: Tokens, on: tuple[bool, bool]) -> dict:
-        streams, similarity, across, points = (tokens.fundus, tokens.oct), {}, {}, {}
-        precision, weighted = 0.0, 0.0
+    def forward(self, key: str | int, tokens: Tokens, on: tuple[bool, bool]) -> dict:
+        streams, similarity, across = (tokens.fundus, tokens.oct), {}, {}
         for m in MODALITIES:
             if on[m]:
                 direction = direction_of(streams[m], tokens, m)
-                similarity[m] = self.points[m].similarity(direction)
-                across[m] = self.points[1 - m].similarity(direction)
-                mean, std, points[m] = self.points[m].draw(similarity[m].argmax(-1))
-                inverse = std.clamp_min(1e-4) ** -2
-                precision, weighted = precision + inverse, weighted + inverse * mean
-        mean, std = weighted / precision, precision ** -0.5
-        joint = self.guide(mean + std * torch.randn_like(mean) if self.training else mean)
-        unique, common = {}, {}
-        for m in points:
-            own, shared = self.project[m](streams[m]).chunk(2, -1)
-            bias = token_bias(tokens, m)
-            unique[m] = self.unique[m](points[m], own, bias)
-            common[m] = self.common[m](joint, shared, bias)
-        zero = torch.zeros_like(joint)
-        features = torch.cat([unique.get(0, zero), sum(common.values()), unique.get(1, zero)], -1)
+                similarity[m], across[m] = (self.points[i].similarity(direction) for i in (m, 1 - m))
+        chosen = sum(similarity.values()).argmax(-1)  # the joint distribution combines the points of one class
+        mean, std, point = zip(*(points.draw(chosen) for points in self.points))
+        inverse = [x.clamp_min(1e-4) ** -2 for x in std]
+        precision = inverse[0] + inverse[1]
+        joint = (mean[0] * inverse[0] + mean[1] * inverse[1]) / precision
+        joint = self.guide_common(joint + precision**-0.5 * torch.randn_like(joint) if self.training else joint)
+        unique, common = [], []
+        for m in MODALITIES:
+            stream, bias = (streams[m], token_bias(tokens, m)) if on[m] else (streams[m].new_zeros(len(joint), 1, joint.shape[-1]), None)
+            own, shared = self.project[m](stream).chunk(2, -1)
+            unique.append(self.norm[f"{key}_{m}"](self.unique[m](self.guide_unique[m](point[m]), own, bias).float()))
+            common.append(self.common[m](joint, shared, bias))
+        features = torch.cat([unique[0], common[0] + common[1], unique[1]], -1)
         return {
             "logits": self.head(features).float(), "features": features, "similarity": similarity, "across": across,
             "unique": unique, "common": common,
@@ -577,11 +618,14 @@ def correlation_loss(common: list[torch.Tensor], unique: list[torch.Tensor]) -> 
 
 
 def multi_kernel_mmd(x: torch.Tensor, y: torch.Tensor, kernels: int = 5, factor: float = 2.0) -> torch.Tensor:
-    """Maximum mean discrepancy with a sum of Gaussian kernels whose widths follow the mean distance (Long et al., 2015)."""
+    """Maximum mean discrepancy with a sum of Gaussian kernels whose widths follow the mean distance (Long et al., 2015).
+
+    As in the released code, the gradient also passes through the widths, so a common scale of all features has no effect.
+    """
     joined = torch.cat([x, y]).float()
     distance = (joined[:, None] - joined[None]).pow(2).sum(-1)
     n = len(joined)
-    width = (distance.detach().sum() / (n * n - n)).clamp_min(1e-6) / factor ** (kernels // 2)
+    width = (distance.sum() / (n * n - n)).clamp_min(1e-6) / factor ** (kernels // 2)
     kernel = sum(torch.exp(-distance / (width * factor**i)) for i in range(kernels))
     p = len(x)
     return kernel[:p, :p].mean() + kernel[p:, p:].mean() - 2.0 * kernel[:p, p:].mean()
@@ -594,7 +638,7 @@ def js_logits(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 class Edrl(PublishedModel):
-    """EDRL: one network answers complete and incomplete eyes, and the complete answer teaches the incomplete ones."""
+    """EDRL: one network answers complete and incomplete eyes, and a self-distillation brings these answers together."""
 
     def __init__(self, encoder: DualEncoder, tasks: tuple[str, ...], cfg: dict) -> None:
         super().__init__(encoder, tasks, cfg)
@@ -603,9 +647,9 @@ class Edrl(PublishedModel):
     def answers(self, tokens: Tokens, batch: dict) -> tuple[dict, dict]:
         out, losses = {}, {}
         for t, network in self.network.items():
-            out[t], results = self.answer_by_rows(t, tokens, batch, lambda key, part, on, network=network: network(part, on))
+            out[t], results = self.answer_by_rows(t, tokens, batch, network)
             if self.training:
-                losses |= self._losses(t, batch[t], self.usable(t, batch), results)
+                losses |= self.scaled(t, batch, self._losses(t, batch[t], self.usable(t, batch), results))
         return out, losses
 
     def _losses(self, t: str, y: torch.Tensor, usable: torch.Tensor, results: dict) -> dict:
@@ -617,16 +661,14 @@ class Edrl(PublishedModel):
         losses = {"edrl_matching": MATCHING * matching, "edrl_divergence": EDRL_KL * sum(points.divergence() for points in network.points)}
         full = results.get("both")
         if full is not None and len(full["logits"]) > 1:
-            losses["edrl_correlation"] = DECORRELATION * correlation_loss([full["common"][0], full["common"][1]], [full["unique"][0], full["unique"][1]])
+            losses["edrl_correlation"] = DECORRELATION * correlation_loss(full["common"], full["unique"])
             for m, one in single.items():
                 place = rows_of(pair[usable[:, m]], device)
                 if len(place) == 0:
                     continue
-                target = full["features"].detach()
-                discrepancy = multi_kernel_mmd(one["features"][place], target)
-                divergence = js_logits(one["logits"][place], full["logits"].detach())
-                losses[f"edrl_distil_{m}"] = 0.5 * DISTIL * (discrepancy + divergence)
-        return {f"{name}_{t}": x for name, x in losses.items()}
+                discrepancy = multi_kernel_mmd(one["features"][place], full["features"])  # as in the released code, both sides learn
+                losses[f"edrl_distil_{m}"] = 0.5 * DISTIL * (discrepancy + js_logits(one["logits"][place], full["logits"]))
+        return losses
 
 
 # ------------------------------------------------------------------------------------------------- FOCUS
