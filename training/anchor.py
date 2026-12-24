@@ -6,8 +6,9 @@ FOCUS trains a small multimodal network from scratch with the labels, freezes it
 feature as a view of the eye that the frozen encoders cannot give. Here this anchor has a ResNet-18
 for each modality and concatenates their features. Like every other method it learns from the unpaired
 images of stage 1 first, once for all folds (``training.pretrain --name fundus_scratch`` and
-``oct_scratch``), and then in every run jointly, from pixels, on the same patients and for the same
-number of steps as the fusion of the other methods.
+``oct_scratch``), and then in every run jointly, from pixels, for as many steps as the fusion of the
+other methods. This joint training uses the same paired patients as the fusion and all unpaired
+training images, those of stage 1 included.
 
 The fusion of FOCUS reads cached tokens, so that the frozen anchor has to see the very images that
 these tokens were made of. ``build_views`` repeats the augmentation of training/extract_tokens.py with
@@ -66,6 +67,18 @@ def view_file(cfg: dict, kind: str):
     return resolve(cfg["paths"]["cache"]) / f"views_{kind}.npy"
 
 
+def views_ready(cfg: dict, kind: str) -> bool:
+    """Is there one stored image for every row of the tokens, and were they stored after these tokens?"""
+    views, tokens = view_file(cfg, kind), resolve(cfg["paths"]["cache"]) / f"tokens_{kind}.npy"
+    return views.exists() and views.stat().st_mtime >= tokens.stat().st_mtime and len(np.load(views, mmap_mode="r")) == len(np.load(tokens, mmap_mode="r"))
+
+
+def token_rows(info: dict[str, np.ndarray], images: np.ndarray, view: int, condition: Condition | None) -> np.ndarray:
+    """Rows of the token file that belong to a job of jobs_of."""
+    first = info["train"] if condition is None else info[{"complete": "clean"}.get(condition.name, condition.name)]
+    return first[images] + view
+
+
 @torch.no_grad()
 def build_views(cfg: dict, kind: str, log=print) -> None:
     """Store the images behind every row of tokens_<kind>.npy (about 7 GB for both modalities)."""
@@ -84,38 +97,39 @@ def build_views(cfg: dict, kind: str, log=print) -> None:
             for start in range(0, len(images), cfg["tokens"]["batch"]):
                 chunk = images[start : start + cfg["tokens"]["batch"]]
                 x, _ = source.load(kind, chunk, rng if condition is None else None, condition or COMPLETE)
-                first = info["train"] if condition is None else info[{"complete": "clean"}.get(condition.name, condition.name)]
-                out[first[chunk] + view] = to_uint8(x, kind)
+                out[token_rows(info, chunk, view, condition)] = to_uint8(x, kind)
                 bar.update(len(chunk))
     out.flush()
     del out
     tmp.replace(target)
-    own, other = check_views(cfg, kind)
-    log(f"{kind}: {shape[0]} images, {time.time() - started:.0f} s; relative difference of the tokens {own:.4f}, of another view {other:.4f}")
-    if own > 0.1 * other:
+    checks = check_views(cfg, kind)
+    group, (own, other) = max(checks.items(), key=lambda c: c[1][0] / c[1][1])
+    log(f"{kind}: {shape[0]} images, {time.time() - started:.0f} s; least certain group {group}: own tokens {own:.4f}, those of another image {other:.4f}")
+    if own > 0.5 * other:
         target.unlink()
         raise RuntimeError(f"the stored {kind} images are not those of the tokens")
 
 
 @torch.no_grad()
-def check_views(cfg: dict, kind: str, count: int = 256) -> tuple[float, float]:
-    """Median relative difference between the cached tokens and tokens of the stored images, and of a different training view."""
-    device = get_device()
+def check_views(cfg: dict, kind: str, count: int = 64) -> dict[str, tuple[float, float]]:
+    """Compare the cached tokens with tokens of the stored images, for some images of every group (clean, degraded, each training view).
+
+    The relative differences are the 95% quantile for the own tokens and the 5% quantile for those of another image of the group.
+    """
+    device, cache, out = get_device(), resolve(cfg["paths"]["cache"]), {}
     encoder = stage1_encoder(cfg, kind).to(device, memory_format=torch.channels_last).eval()
-    tokens = np.load(resolve(cfg["paths"]["cache"]) / f"tokens_{kind}.npy", mmap_mode="r")
-    images = np.load(view_file(cfg, kind), mmap_mode="r")
-    with np.load(resolve(cfg["paths"]["cache"]) / f"tokens_{kind}.npz") as file:
-        views, train = file["views"], file["train"]
-    chosen = np.random.default_rng(0).permutation(np.flatnonzero(views > 1))[:count]
-    rows = np.sort(np.concatenate([train[chosen], train[chosen] + 1]))
-    with autocast(device):
-        z = torch.cat([encoder(normalised(torch.from_numpy(images[r]).to(device), kind)).float().cpu() for r in np.array_split(rows, 8)])
-    cached = torch.from_numpy(tokens[rows]).float()
-    size = cached.flatten(1).norm(dim=1)
-    own = ((z - cached).flatten(1).norm(dim=1) / size).median().item()
-    pairs = torch.arange(len(rows)).view(-1, 2)  # two views of the same image are neighbours
-    other = ((z[pairs[:, 1]] - cached[pairs[:, 0]]).flatten(1).norm(dim=1) / size[pairs[:, 0]]).median().item()
-    return own, other
+    tokens, images = np.load(cache / f"tokens_{kind}.npy", mmap_mode="r"), np.load(view_file(cfg, kind), mmap_mode="r")
+    with np.load(cache / f"tokens_{kind}.npz") as file:
+        info = dict(file)
+    rng = np.random.default_rng(0)
+    for chosen, view, condition in jobs_of(cfg, info):
+        rows = token_rows(info, rng.permutation(chosen)[:count], view, condition)
+        with autocast(device):
+            z = torch.cat([encoder(normalised(torch.from_numpy(images[r]).to(device), kind)).float().cpu() for r in np.array_split(rows, 1 + len(rows) // 64)])
+        cached = torch.from_numpy(tokens[rows]).float()
+        differ = lambda a: (a - cached).flatten(1).norm(dim=1) / cached.flatten(1).norm(dim=1)
+        out[condition.name if condition else f"view {view}"] = differ(z).quantile(0.95).item(), differ(z.roll(1, 0)).quantile(0.05).item()
+    return out
 
 
 @torch.no_grad()
@@ -126,7 +140,8 @@ def image_vectors(anchor: torch.nn.Module, cfg: dict, device: torch.device, batc
         images = np.load(view_file(cfg, kind), mmap_mode="r")
         parts = []
         for start in range(0, len(images), batch):
-            x = torch.from_numpy(images[start : start + batch].copy()).pin_memory().to(device, non_blocking=True)
+            x = torch.from_numpy(images[start : start + batch].copy())
+            x = x.pin_memory().to(device, non_blocking=True) if device.type == "cuda" else x
             with autocast(device):
                 z = encoder._encode(network, proj, normalised(x, kind), torch.ones(len(x), dtype=torch.bool, device=device))
             parts.append(z.float().mean(1))
@@ -153,6 +168,9 @@ class AnchoredTokens(TokenSource):
 
 def anchored(cfg: dict, store: RetinaStore, tokens: TokenSource, log=print) -> tuple[AnchoredTokens, torch.nn.Module, dict]:
     """Train the anchor of one run and return a token source that carries its vectors, the anchor and its training report."""
+    for kind in MODALITIES:
+        if not views_ready(cfg, kind):
+            raise RuntimeError(f"the stored {kind} images are missing or do not belong to the tokens, run training.anchor first")
     settings = apply_overrides(cfg, ANCHOR)
     anchor, info = fit(settings, store, build_model(settings), PixelSource(settings, tokens.device, settings["seed"]), log)
     started = time.time()
@@ -166,6 +184,7 @@ if __name__ == "__main__":
     arguments, config = config_from_args(parser)
     for modality in MODALITIES:
         if arguments.check:
-            print(modality, "relative difference own view %.4f, other view %.4f" % check_views(config, modality))
-        elif not view_file(config, modality).exists():
+            for name, (same, different) in check_views(config, modality).items():
+                print(f"{modality} {name}: relative difference of the own tokens {same:.4f}, of those of another image {different:.4f}")
+        elif not views_ready(config, modality):
             build_views(config, modality)

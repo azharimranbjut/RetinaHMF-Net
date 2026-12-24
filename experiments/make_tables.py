@@ -509,8 +509,8 @@ def published_settings() -> pd.DataFrame:
         ("EDRL", "Essence points", f"{rebuilt.EDRL_POINTS} sampled points of each class, mean over the {rebuilt.EDRL_TOP} most similar ones"),
         ("EDRL", "Loss weights", f"matching {rebuilt.MATCHING:g}, KL divergence {rebuilt.EDRL_KL:g}, cross-correlation {rebuilt.DECORRELATION:g} (off the diagonal {rebuilt.OFF_DIAGONAL:g}), self-distillation {rebuilt.DISTIL:g}"),
         ("FOCUS", "Loss weights", f"grounding {rebuilt.GROUND:g}, orthogonality {rebuilt.ORTHOGONAL:g}, alignment {rebuilt.ALIGN:g} (not stated in the paper)"),
-        ("FOCUS", "Other values", f"temperature of the routing {rebuilt.ROUTING_TEMPERATURE:g} and of the grounding {rebuilt.GROUNDING_TEMPERATURE:g}, central moments up to order {rebuilt.MOMENTS}, {rebuilt.FOCUS_HEADS} attention heads, dropout {rebuilt.FOCUS_DROPOUT:g} (not stated in the paper)"),
-        ("FOCUS", "Synergy anchor", "two ResNet-18 from random weights with concatenated features, trained on the unpaired images of stage 1 and then jointly from the pixels with the images, steps, and labels of stage 3 (architecture not stated in the paper)"),
+        ("FOCUS", "Other values", f"mean token of an image as input, two layers of 128 units in the mappers, the fusion, and the routing, temperature of the routing {rebuilt.ROUTING_TEMPERATURE:g} and of the grounding {rebuilt.GROUNDING_TEMPERATURE:g}, central moments up to order {rebuilt.MOMENTS}, {rebuilt.FOCUS_HEADS} attention heads, dropout {rebuilt.FOCUS_DROPOUT:g} (not stated in the paper)"),
+        ("FOCUS", "Synergy anchor", "two ResNet-18 with concatenated features, trained from random weights on the unpaired images of stage 1 (8,000 steps for photographs and 6,000 for OCT, 64 images each, learning rate 0.0005) and then jointly from the pixels on the same paired patients and all unpaired training images, with the steps and labels of stage 3 (architecture and training not stated in the paper)"),
     ]
     return pd.DataFrame(rows, columns=["Model", "Part", "Value"])
 

@@ -29,6 +29,13 @@ EDRL (Wang et al., MICCAI 2025): essence points with MLP-predicted Gaussians (80
 FOCUS (Zeng et al., AAAI 2027, in press, no code): shared/specific mappers, class token attention, orthogonality, CMD (order 5) alignment, synergy anchor
   (two ResNet-18 from scratch: stage 1 on unpaired images, then 800 joint steps from pixels on the same data; frozen), InfoNCE grounding (tau 0.1),
   class-wise routing over general, anchor and specific branches; lambdas 0.1 (not given in the paper).
+  Also not given in the paper and chosen here, before any result: routing temperature 1.0, 4 attention heads, dropout 0.1; the mean token of an
+  image as its foundation feature; mappers, fusion and router with two layers of 128 units and GELU; one attention layer without residual,
+  normalisation or feed-forward part; tanh as the bound inside the CMD only; architecture, fusion and training of the anchor.
+  Budget of the anchor in stage 1: ResNet-18 from random weights, 8000 (fundus) and 6000 (OCT) steps of 64 images, learning rate 5e-4. Its joint
+  training uses the paired patients of the run and all unpaired training images. The paper describes no unpaired data, so this favours FOCUS.
+  The study scores each single image of a pair, which replaces the random dropping of modalities in the paper. The three auxiliary losses use the
+  answer from all images that are present. CMD and InfoNCE see the common batch of 16 pairs and 32 unpaired eyes, not 256 patients.
 
 ## Statistical plan (written 2026-12-24, 17:20, before any test result of these models was seen)
 
