@@ -45,6 +45,10 @@ All paired training patients:
 | Transformer, joint answer only | 0.765 [0.688, 0.829] | 0.960 [0.925, 0.986] |
 | Early fusion, end to end on the pairs | 0.719 [0.623, 0.796] | 0.962 [0.929, 0.986] |
 | Concatenation, end to end on the pairs | 0.736 [0.638, 0.806] | 0.943 [0.893, 0.980] |
+| EyeMoSt+, reimplemented | 0.766 [0.685, 0.831] | 0.978 [0.954, 0.995] |
+| IMDR, reimplemented | 0.756 [0.659, 0.830] | 0.973 [0.947, 0.991] |
+| EDRL, reimplemented | 0.733 [0.649, 0.808] | 0.943 [0.902, 0.974] |
+| FOCUS, reimplemented | 0.729 [0.610, 0.818] | 0.986 [0.968, 0.997] |
 | RetinaHMF-Net | 0.732 [0.641, 0.810] | 0.969 [0.939, 0.989] |
 | RetinaHMF-Net, no paired training eyes | 0.606 [0.511, 0.694] | 0.967 [0.938, 0.989] |
 
@@ -54,7 +58,8 @@ What the numbers say:
 - A part of this loss lies in the place of the cuts between the DR levels. Two cuts that 32 to 35 graded eyes of the validation fold set bring the kappa without paired training eyes to 0.739. This analysis is exploratory, and the macro F1-score did not gain detectably.
 - No benefit of the pairing itself was detected. The same eyes with hidden pairing reach 0.732 and 0.970. The gain for DR seems to come from labeled images of the same source.
 - With 10 % of the paired patients, the unpaired images in stage 3 raise the AUROC for DME by 0.026 (95 % interval [0.002, 0.053], not significant after the correction of Holm) over a network that learns in stage 3 from these pairs alone, and by 0.046 ([0.016, 0.079]) over the same network without a reliability. The kappa for DR is higher by 0.099 ([0.033, 0.170]) than that of the first network. Over the second one, no gain in the kappa was detected (the interval allows up to 0.071), but the NLL for DR is lower by 0.514 ([0.295, 0.749]) (table 13d).
-- RetinaHMF-Net is **not** better than simpler fusion methods. With all pairs, concatenation reaches 0.776 and 0.973, and none of the differences between RetinaHMF-Net and the other fusion methods is significant after the correction of Holm. With half of the paired patients, concatenation and the product of experts reach a higher kappa for DR, and the product of experts already does so with a quarter of them (table 11d). For DME, OCT alone reaches 0.982.
+- RetinaHMF-Net is **not** better than simpler fusion methods. With all pairs, concatenation reaches 0.776 and 0.973, and none of the differences between RetinaHMF-Net and these methods is significant after the correction of Holm. With half of the paired patients, concatenation and the product of experts reach a higher kappa for DR, and the product of experts already does so with a quarter of them (table 11d). For DME, OCT alone reaches 0.982.
+- Four published models (EyeMoSt+, IMDR, EDRL and FOCUS) were reimplemented on the same encoders and not tuned (tables 06b to 06d). For DR, no difference from RetinaHMF-Net was detected. For DME, FOCUS has the highest AUROC of all fusion methods, 0.986. It is ahead of concatenation by 0.013 (95 % interval [0.004, 0.026]) and of RetinaHMF-Net by 0.017 ([0.002, 0.037], not significant after the correction of Holm). RetinaHMF-Net is ahead of EDRL by 0.026 ([0.006, 0.051]), but not significantly if these tests are corrected together with those of the other fusion methods. None of the four is significantly better than the better single image of a task.
 - The unpaired images seem to be useful mainly where few pairs exist, although the following comparison concerns the whole procedure and not these images alone. A conventional network that is trained end to end on the pairs alone reaches 0.468 and 0.846 with 10 % of the paired patients, and RetinaHMF-Net with the same patients is better by 0.186 (95 % interval [0.101, 0.270]) and 0.119 ([0.069, 0.174]) (table 13e). With all pairs, this network reaches 0.736 and 0.943, and no difference from RetinaHMF-Net was detected (table 06).
 - The learned reliability of an image is misleading for DR on a new dataset and should not be used as a warning.
 

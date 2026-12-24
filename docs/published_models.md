@@ -266,3 +266,10 @@ EyeMoSt+, IMDR or EDRL.
   where it reports the difference. The smallest joint p-value of each task is reported in any case.
 - The rules above allow corrections only for plain bugs and for departures from the written settings. The fifth amendment and parts of the
   earlier ones changed the written settings themselves. No test or validation score of the model in question had been read before.
+
+### Note, 2026-12-24, 22:20: first reading of the results
+
+The 120 main runs ended at 21:59 and the 75 runs of the checks at 22:05. Apart from the 13 test scores of FOCUS named above, the
+results were read for the first time at 22:16, after commit 79f3818. All 1,260 earlier comparisons and all earlier values stayed the same.
+After the reading, only the presentation changed: the table of the main comparison also shows the joint p-values. No run was repeated or left
+out.

@@ -230,7 +230,7 @@ class Results:
     def has(self, run: str) -> bool:
         return bool((self.metrics["run"] == run).any())
 
-    def difference(self, family: str, b: str, task: str, condition: str = "complete", a: str | None = None, metric: str | None = None) -> tuple[str, str]:
+    def difference(self, family: str, b: str, task: str, condition: str = "complete", a: str | None = None, metric: str | None = None, p: str = "p_holm") -> tuple[str, str]:
         """Difference and p-value; ``a`` is needed only in a family that compares the same second method with several others."""
         d = self.differences
         hit = d[(d["family"] == family) & (d["b"] == b) & (d["condition_b"] == condition) & (d["task"] == task) & (d["metric"] == (metric or PRIMARY[task]))]
@@ -238,7 +238,7 @@ class Results:
         if hit.empty:
             return "", ""
         r = hit.iloc[0]
-        return change(r), p_text(r["p_holm"])
+        return change(r), p_text(r[p])
 
 
 def performance(r: Results, runs: list[str], task: str, metrics: list[str], population: str = "primary") -> pd.DataFrame:
@@ -253,8 +253,9 @@ def both_tasks(r: Results, runs: list[str]) -> pd.DataFrame:
     return pd.DataFrame([{"Method": r.name(n)} | {f"{TASKS[t]} {METRIC_NAMES[m]}": r.cell(n, t, m) for t, m in shown} for n in runs if r.has(n)])
 
 
-def with_differences(r: Results, family: str, runs: list[str], nll: bool = False) -> pd.DataFrame:
-    """Primary metric of both tasks, the difference full model minus row, its Holm-adjusted p-value, and if wanted by how much the full model lowers the NLL."""
+def with_differences(r: Results, family: str, runs: list[str], nll: bool = False, joint: bool = False) -> pd.DataFrame:
+    """Primary metric of both tasks, the difference full model minus row, its Holm-adjusted p-value, and if wanted the p-value of the joint
+    correction with all other fusion methods and by how much the full model lowers the NLL."""
     rows = []
     for n in runs:
         if not r.has(n):
@@ -263,6 +264,8 @@ def with_differences(r: Results, family: str, runs: list[str], nll: bool = False
         for t, label in TASKS.items():
             delta, p = r.difference(family, n, t)
             row |= {f"{label} {METRIC_NAMES[PRIMARY[t]]}": r.cell(n, t, PRIMARY[t]), f"Full minus row ({label})": delta, f"p, Holm ({label})": p}
+            if joint:
+                row[f"p, joint ({label})"] = r.difference(family, n, t, p="p_joint")[1]
             if nll:
                 row[f"NLL gain of the full model ({label})"] = r.difference(family, n, t, metric="nll")[0]
         rows.append(row)
@@ -809,7 +812,7 @@ def main(cfg: dict) -> None:
         "05d_all_eyes_dme": (f"DME detection on all {eyes(r, 'dme', 'all')}paired eyes. The acquisition shortcut can raise the AUROC, whereas the smaller share of eyes with DME can lower the AUPRC", performance(r, heads, "dme", ["auroc", "auprc"], "all")),
         "06_fusion": (f"Fusion methods on {primary}; {gain_note}. {fusion_note(cfg, r)}", with_differences(r, "fusion", [FULL, *WEIGHTS, *GROUPS["fusion"], *CONVENTIONAL], nll=True)),
         "06b_published": (f"Published models on {primary}, reimplemented on the encoders of this study, next to RetinaHMF-Net and plain concatenation. All of them learn from the same patients, either all paired training patients or a tenth of them. The patients of a tenth change with the seed and the fold but are the same for every method, and RetinaHMF-Net keeps a quarter of its patients for its reliability. The standard deviation (SD) over {repeats} seeds includes this choice. The five checks belong to no family of tests: EyeMoSt+ with {3 * cfg['train']['steps']} instead of {cfg['train']['steps']} steps (longer), with a ranking loss that is summed over a batch as in the released code (with both numbers of steps), and without this loss, and IMDR without its bound on the mutual information. Another table shows how longer training changes other methods", published_table(r)),
-        "06c_published_differences": (f"RetinaHMF-Net against the reimplemented published models on {primary}; {gain_note}. These comparisons were added when the results of all other methods were known. The tests were fixed before any test result of the published models was read, and the settings of each model before its own results were read. The prior of the calibration costs EyeMoSt+ a little in the NLL", with_differences(r, "published models", [FULL, *PUBLISHED], nll=True) if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
+        "06c_published_differences": (f"RetinaHMF-Net against the reimplemented published models on {primary}; {gain_note}. These comparisons were added when the results of all other methods were known. The tests were fixed before any test result of the published models was read, and the settings of each model before its own results were read. The joint p-values come from a Holm correction of these four comparisons together with the {len([*WEIGHTS, *GROUPS['fusion'], *CONVENTIONAL])} comparisons with other fusion methods, which was planned as a check. The prior of the calibration costs EyeMoSt+ a little in the NLL", with_differences(r, "published models", [FULL, *PUBLISHED], nll=True, joint=True) if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
         "06d_published_tests": (f"Further comparisons with the reimplemented published models (positive: the first method is better): RetinaHMF-Net with a tenth of the paired patients, plain concatenation, the better image of each task, and missing or degraded images. {primary_tests}", published_tests_table(r)),
         "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, full model minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
         "07b_mechanisms": (f"Single design decisions on {primary}. {all_patients}. {conflict_note}", with_differences(r, "mechanism", [FULL, *GROUPS["mechanism"]])),
