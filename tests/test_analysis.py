@@ -86,7 +86,7 @@ def cfg(tmp_path_factory):
         "fundus_path": "", "oct_paths": "", "fundus_index": np.arange(EYES), "oct_indices": "1|2", "dr": np.array(["0", "1|2|3", "4"])[DR], "dme": np.where(DME, "1|2", "0|3|4"),
     }).to_csv(root / "manifest.csv", index=False)
     write_json(root / "stage1_fundus.json", {"seconds": 60, "train_rows": 10, "backbone": "toy", "parameters_m": 1.0})
-    names = {n for group in ("main", "unimodal", "fusion", "ablation", "mechanism", "balancing", "field", "length", "endtoend") for n in GROUPS[group]}
+    names = {n for group in ("main", "unimodal", "fusion", "ablation", "mechanism", "balancing", "field", "length", "endtoend", "published", "focus") for n in GROUPS[group]}
     names |= {f"efficiency_{c}_{round(100 * f)}" for c in CURVES for f in FRACTIONS if f > 0 or c not in WITHOUT_ZERO} | {full for _, full in CURVES.values()}
     for number, name in enumerate(sorted(names)):
         skill = SKILL.get(name, (1.6, 1.6))
@@ -162,6 +162,23 @@ def test_holm_acts_inside_each_family_and_task_on_the_primary_metric():
     rows = [("a", "dr", True, 0.01), ("a", "dr", True, 0.04), ("a", "dr", False, 0.001), ("a", "dme", True, 0.03), ("b", "dr", True, 0.02)]
     table = analyse.correct(pd.DataFrame(rows, columns=["family", "task", "primary", "p"]))
     assert table["p_holm"].tolist() == pytest.approx([0.02, 0.04, np.nan, 0.03, 0.02], nan_ok=True)
+
+
+def test_two_families_of_fusion_methods_are_also_corrected_together():
+    p = {"fusion": [0.01, 0.2], "published models": [0.02], "modality": [0.001]}
+    rows = [(family, task, True, value) for task in ("dr", "dme") for family, values in p.items() for value in values]
+    table = analyse.correct(pd.DataFrame(rows, columns=["family", "task", "primary", "p"])).set_index("family")
+    assert table.loc["published models", "p_holm"].tolist() == [0.02] * 2 and table.loc["published models", "p_joint"].tolist() == pytest.approx([0.04] * 2)
+    assert table.loc["fusion", "p_joint"].tolist() == pytest.approx([0.03, 0.2] * 2) and table.loc["modality", "p_joint"].isna().all()
+
+
+def test_published_models_are_tested_only_together(capsys):
+    """With three instead of four models the correction would be weaker."""
+    jobs = [(None, "fusion"), (None, "published models"), (None, "published models, missing_oct")]
+    seeds = {analyse.FULL: [0, 1], "fusion_concat": [0], "published_edrl": [0, 1], "published_focus": [0, 1]}
+    assert analyse.only_complete_families(jobs, seeds) == jobs and not capsys.readouterr().out
+    assert analyse.only_complete_families(jobs, seeds | {"published_focus": [0]}) == jobs[:1]
+    assert "published_focus" in capsys.readouterr().out
 
 
 def test_differences_between_two_signs_rest_on_the_same_patients(cfg):
@@ -399,10 +416,19 @@ def test_every_table_is_written(cfg):
     make_tables.main(cfg)
     assert not (folder / "99_earlier.csv").exists()
     everything = pd.read_csv(folder / "04_all_methods.csv").set_index("Method")
-    assert len(everything) == len(GROUPS["fusion"]) + len(analyse.CONVENTIONAL) + 6 and everything.notna().all(axis=None)
+    assert len(everything) == len(GROUPS["fusion"]) + len(analyse.PUBLISHED) + len(analyse.CONVENTIONAL) + 6 and everything.notna().all(axis=None)
     fusion = pd.read_csv(folder / "06_fusion.csv")
     assert (fusion.set_index("Method")["DME AUROC"] == everything["DME AUROC"].reindex(fusion["Method"])).all()
     assert len(fusion) == 1 + len(GROUPS["fusion"]) + len(analyse.CONVENTIONAL) + 2 and fusion.iloc[0]["Method"] == "RetinaHMF-Net"
+    published, tests = pd.read_csv(folder / "06b_published.csv"), pd.read_csv(folder / "06d_published_tests.csv")
+    names = [make_tables.NAMES[n] for n in (analyse.FULL, "fusion_concat", *analyse.PUBLISHED)]
+    assert published["Method"].tolist() == 2 * names and published.notna().all(axis=None)
+    assert (published.iloc[: len(names)].set_index("Method")["DR QWK"] == everything["DR QWK"].reindex(names)).all()
+    main = pd.read_csv(folder / "06c_published_differences.csv")
+    assert main["Method"].tolist() == [names[0], *names[2:]] and main.iloc[1:].notna().all(axis=None)
+    assert len(tests) == len(analyse.PUBLISHED_PAIRS) and tests.notna().all(axis=None)
+    assert len(tests) == len(tests.drop_duplicates(["Paired patients", "Images", "First", "Second"])) and set(tests["Second"]) == set(names[2:])
+    assert set(pd.read_csv(folder / "03e_published.csv")["Model"]) == {n.split(",")[0] for n in names[2:]}
     efficiency = pd.read_csv(folder / "11_efficiency.csv")
     assert len(efficiency) == 2 * len(CURVES) and efficiency["0% pairs"].isna().sum() == 2 * len(WITHOUT_ZERO)
     cuts = pd.read_csv(folder / "11b_level_cuts.csv")
@@ -426,7 +452,7 @@ def test_every_table_is_written(cfg):
     marks = {family: planned for family, (_, planned) in make_tables.FAMILIES.items()}
     later = {family for family, *_ in analyse.SITUATION_PAIRS} | {"unpaired images in stage 3", "fusion methods, fewer pairs", "gain of the pairs", "longer training without pairs", analyse.DR_ONLY[1]}
     assert {family for family, planned in marks.items() if planned == "no"} == later
-    assert {family for family, planned in marks.items() if planned not in ("yes", "no")} == {analyse.DR_ONLY[0], "end-to-end training on few pairs", "wide-field eyes", "field match", "mechanism"}
+    assert {family for family, planned in marks.items() if planned not in ("yes", "no")} == {analyse.DR_ONLY[0], "end-to-end training on few pairs", "wide-field eyes", "field match", "mechanism"} | {family for family, *_ in analyse.PUBLISHED_PAIRS} | {"published models against one image"}
     referral = pd.read_csv(folder / "21b_referral_differences.csv")
     row = {"b": "unimodal_oct", "task": "dr", "event": "wrong", "difference": 0.0, "low": -1.04, "high": 0.0}
     assert make_tables.referral_differences(pd.DataFrame([row])).iloc[0, -1] == "0.0 [-1.0, 0.0]"
@@ -447,7 +473,7 @@ def test_every_table_is_written(cfg):
     assert not [c for p in folder.glob("*.csv") for c in pd.read_csv(p, nrows=0).columns if "_" in c]  # words, no keys
     text = (folder / "tables.md").read_text(encoding="utf-8")
     assert "nan" not in text.lower().replace("finance", "") and r"\begin{tabular}" in (folder / "06_fusion.tex").read_text(encoding="utf-8")
-    assert not {n for group in GROUPS.values() for n in group if not n.startswith("efficiency_")} - set(make_tables.NAMES)
+    assert not {n for group in GROUPS.values() for n in group if not n.startswith("efficiency_") and not n.endswith("_10")} - set(make_tables.NAMES)
     assert set(RULES) == set(make_tables.RULE_NAMES)
     assert max(map(len, [*make_tables.NAMES.values(), *make_tables.CURVE_NAMES.values()])) < 45  # a longer name makes the whole table small
 
@@ -495,6 +521,6 @@ def test_every_figure_is_drawn(cfg):
         assert (root / "figures" / f"{name}.pdf").stat().st_size > 5000
     r = make_tables.Results(root / "analysis")
     labels = {text.get_text() for text in make_figures.fusion_differences(cfg, r).axes[0].get_yticklabels()}
-    assert {make_tables.NAMES[n] for n in (*analyse.SOURCES, *analyse.WEIGHTS, *GROUPS["fusion"], *analyse.CONVENTIONAL)} <= labels
+    assert {make_tables.NAMES[n] for n in (*analyse.SOURCES, *analyse.WEIGHTS, *GROUPS["fusion"], *analyse.PUBLISHED, *analyse.CONVENTIONAL)} <= labels
     drawn = [{line.get_label() for line in ax.get_lines()} for ax in make_figures.efficiency(cfg, r).findobj(make_figures.plt.Axes)]
     assert len(drawn) == 4 and set(make_tables.CURVE_NAMES.values()) <= set().union(*drawn)  # every curve, in one of the two rows

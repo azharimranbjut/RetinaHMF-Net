@@ -17,6 +17,7 @@ class ModelOutput:
     quality: torch.Tensor | None = None                     # (B, 2) in (0, 1)
     embeddings: dict[str, torch.Tensor] = field(default_factory=dict)
     attention: dict[str, torch.Tensor] = field(default_factory=dict)
+    losses: dict[str, torch.Tensor] = field(default_factory=dict)  # terms of a published model, only during training
 
 
 class TaskSupport(nn.Module):

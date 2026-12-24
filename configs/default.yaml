@@ -30,13 +30,14 @@ model:
   oct_backbone: swin_tiny_patch4_window7_224.ms_in22k_ft_in1k
   pretrained: true           # ImageNet weights at the start of stage 1
   init: unimodal             # finetune only: unimodal = stage-1 weights, imagenet = no retinal pretraining
+  stage1: ""                 # suffix of the stage-1 checkpoints pretrain_<modality><suffix>.pt
   grad_checkpointing: false
   drop_path: 0.1
   dim: 128
   heads: 4
   queries: 4
   dropout: 0.2
-  fusion: evidence           # evidence (TCUF) or a baseline from models/baselines.py
+  fusion: evidence           # evidence (TCUF), a baseline from models/baselines.py or a published model from models/published.py
   evidential: true
   evidence: exp              # exp | softplus, how a logit becomes evidence; chosen on held-out unpaired images
   split: true                # PSPL: shared-private factorisation

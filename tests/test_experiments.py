@@ -40,6 +40,8 @@ def test_comparison_methods_get_the_same_labels():
     network = {"model.fusion", "model.evidential", "model.split", "loss.kd", "loss.quality"}
     for name, overrides in GROUPS["fusion"].items():
         assert set(overrides) - network == ({"train.subset_training"} if name.endswith("joint_only") else set()), name
+    for name, overrides in (GROUPS["published"] | GROUPS["focus"]).items():
+        assert set(overrides) - network == ({"train.paired_fraction"} if name.endswith("_10") else set()), name
 
 
 def test_a_longer_training_changes_nothing_else():
@@ -66,7 +68,7 @@ def test_every_step_of_the_study_exists():
         if "--only" in command:
             assert set(command[command.index("--only") + 1 :]) <= known
         if "--set" in command:
-            apply_overrides(cfg, dict(x.split("=") for x in command[command.index("--set") + 1 :]))  # refuses unknown keys
+            apply_overrides(cfg, dict(x.split("=", 1) for x in command[command.index("--set") + 1 :]))  # refuses unknown keys
     assert len({name for name, _, _ in STEPS}) == len(STEPS)
 
 

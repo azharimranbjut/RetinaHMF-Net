@@ -2,6 +2,8 @@
 
     L = sum_t L_t  +  L_PSPL  +  L_quality  +  L_KD
 
+The published models of models/published.py add their own terms to the first one instead of the others.
+
 L_t scores the answer from all available images. A paired eye also trains the answers from
 each of its two images alone (MMRD); the three answers share the weight of its label, so a
 labelled eye counts the same in every method, with one image or two. All label handling goes
@@ -56,6 +58,7 @@ class Objective:
             parts["quality"] = self.w["quality"] * masked_mean((out.quality - batch["quality"]).pow(2), available)
         if self.subset_training and self.w["kd"] > 0:
             parts["kd"] = self.w["kd"] * sum(self._distil(out.tasks[t], available.all(1)) for t in self.tasks)
+        parts |= getattr(out, "losses", {})
         other = sum(parts.values()) if parts else batch["available"].sum() * 0.0
         return task_losses, other, {k: v.detach() for k, v in (task_losses | parts).items()}
 

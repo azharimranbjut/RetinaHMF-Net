@@ -9,7 +9,7 @@ have changed, for example with --start tokens.
 
 The download is about 26 GB. On a laptop with a GeForce RTX 4060 (8 GB), the six encoders took 3.4 hours,
 the 1,200 fusion networks 3.6 hours with three workers, and the 75 networks that are trained end to end
-4.2 hours.
+4.2 hours. The published models of models/published.py were added later.
 """
 from __future__ import annotations
 
@@ -27,6 +27,14 @@ def encoder(modality: str, name: str, backbone: str) -> tuple[str, list[str], st
     return run, command, f"results/stage1_{run}.json"
 
 
+def scratch(modality: str) -> tuple[str, list[str], str]:
+    """Stage 1 for the anchor of FOCUS: a ResNet-18 from random weights, which needs more steps than a pretrained network."""
+    run, steps = f"{modality}_scratch", {"fundus": 8000, "oct": 6000}[modality]
+    command = ["training.pretrain", "--modality", modality, "--name", run, "--set", f"model.{modality}_backbone=resnet18", "model.pretrained=false",
+               f"pretrain.{modality}={{steps: {steps}, batch: 64, lr: 5.0e-4, ema: 0.999, validate_every: 500}}"]
+    return run, command, f"results/stage1_{run}.json"
+
+
 # Name, module with its arguments, file that proves the step finished (None = the module skips finished parts itself or is quick).
 STEPS: list[tuple[str, list[str], str | None]] = [
     ("download", ["preprocessing.download_datasets"], None),
@@ -41,6 +49,9 @@ STEPS: list[tuple[str, list[str], str | None]] = [
     *(encoder(m, name, backbone) for m in ("fundus", "oct") for name, backbone in (("resnet50", "resnet50.a1_in1k"), ("efficientnet_b3", "efficientnet_b3.ra2_in1k"))),
     ("grid", ["experiments.run_experiments", "--workers", "3"], None),
     ("endtoend", ["experiments.run_experiments", "--groups", "endtoend"], None),
+    *(scratch(m) for m in ("fundus", "oct")),
+    ("views", ["training.anchor"], "datasets/cache/views_oct.npy"),
+    ("focus", ["experiments.run_experiments", "--groups", "focus"], None),
     ("evidence", ["experiments.evidence_function"], "results/analysis/evidence_function.csv"),
     ("statistics", ["experiments.analyse"], None),
     ("cases", ["experiments.case_study"], None),

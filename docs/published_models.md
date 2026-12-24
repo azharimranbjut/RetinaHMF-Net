@@ -1,0 +1,63 @@
+# Published models: settings and tests, fixed before their results
+
+RetinaHMF-Net is compared with four published models that were rebuilt in `models/published.py`: EyeMoSt+, IMDR, EDRL and FOCUS.
+They were added on 2026-12-24, when the results of all other methods were known. The two parts below were written before any test
+result of the four models was read. A first trial of FOCUS, which scored only the validation eyes of three folds, was made earlier
+on the same day to see whether a rebuild is feasible.
+
+## Settings (written 2026-12-24, before any test result of these models existed)
+
+Common to all four (the FAIR protocol of the study)
+- Same frozen stage-1 encoders and cached tokens, same adapter (LayerNorm + linear to 128 dims + position code), same slice attention for OCT volumes,
+  same training patients and unpaired images (16 paired + 16 fundus + 16 OCT per step), 800 steps, AdamW, lr 3e-4, EMA, same label loss
+  (partition loss on softmax, also on the answers from each single image of a pair), same temperature calibration and thresholds on the validation fold.
+- Only the network after the adapters and the model's own auxiliary losses come from the published model, with its published weights.
+- Label sets: "allowed classes" of a label; regression targets only where the label fixes the value; missing label -> no term.
+- No label enters a forward pass whose answer is scored. Prototype choice = highest similarity, in training and at test time.
+- OCT volumes: attention logits get log slice weights (-inf on absent slices); token averages are slice-weighted.
+- Test-time randomness is off (distribution means instead of samples, fixed noise for sampled similarities).
+
+EyeMoSt+ (Zou et al., Med Image Anal 2024): per modality and task NIG heads (gamma, delta, alpha, beta) -> Student's t; fusion of the two
+  Student's t distributions (its Eq. for u_F, Sigma_F, v_F); probabilities softmax(u). Losses: NIG-NLL + 0.01 eta CE per modality, St-NLL on pairs,
+  confidence ranking loss weight 10 summed over the batch; divided by lambda_F = 0.5 so that the study's label loss replaces its CE with weight 1.
+IMDR (Liu et al., AAAI 2025): class proxies (Gaussian, 750 samples, mean of the 150 most similar), product of experts with Gaussian prior,
+  shared q/k/v projector, cross-attention of the fused sample plus self-attention per modality, CLUB mutual information (0.001), proxy loss (0.5 per modality),
+  KL to N(0,1) 0.01, teacher (both images) and student (one image) trained together, feature and logit distillation (tau 2, weight 1).
+EDRL (Wang et al., MICCAI 2025): essence points with MLP-predicted Gaussians (800 samples, top 100), matching loss 0.3 with 2K-1 negatives,
+  KL 0.01, common/unique split of projected tokens guided by sampled essence points, cross-correlation loss 0.001, one network for complete and
+  incomplete inputs, self-distillation MK-MMD (5 RBF kernels) + JS divergence, weight 1 each.
+FOCUS (Zeng et al., AAAI 2027, in press, no code): shared/specific mappers, class token attention, orthogonality, CMD (order 5) alignment, synergy anchor
+  (two ResNet-18 from scratch: stage 1 on unpaired images, then 800 joint steps from pixels on the same data; frozen), InfoNCE grounding (tau 0.1),
+  class-wise routing over general, anchor and specific branches; lambdas 0.1 (not given in the paper).
+
+## Statistical plan (written 2026-12-24, 17:20, before any test result of these models was seen)
+
+Runs: `published_eyemost`, `published_imdr`, `published_edrl`, `published_focus` with all paired training patients, and the same with
+the pairs of a tenth of the paired training patients (`_10`, 13 patients). 5 folds x 3 seeds each, 120 runs.
+
+Primary metrics as in the whole study: QWK for DR, AUROC for DME; patient bootstrap, mean over seeds; Holm inside each family and task.
+
+New families (code: `PUBLISHED_PAIRS` in experiments/analyse.py), four comparisons each:
+1. "published models": RetinaHMF-Net against each published model, all pairs, both images.
+2. "published models, few pairs": the same with a tenth of the paired patients.
+3. "published models against concatenation": plain concatenation against each published model, all pairs.
+4. "published models, <condition>" for missing_oct, missing_fundus, degraded_both_seen, degraded_both_unseen: RetinaHMF-Net against each.
+
+All families are separate from the earlier ones, so the p-values that the paper already reports do not change. The paper says that
+these comparisons were added after all other results were known.
+
+Rules: no setting is tuned on test eyes. Every result is reported, also when a published model is better. A defect found after the runs
+is corrected only if it departs from the written specification or is a plain bug, and then all runs of that model are repeated.
+
+### Amendment, 2026-12-24, 17:38
+
+An independent check of this plan and of the code asked for the following additions. Nobody had read a test result of the published
+models when they were made.
+
+- Family 1, "published models", is the main comparison. All other families are exploratory.
+- One more family, "published models against one image": the photograph alone (DR) and OCT alone (DME), the better image of each task
+  in the earlier results, against each published model.
+- As a check, family 1 is also corrected together with the 14 earlier comparisons of RetinaHMF-Net with other fusion methods (`p_joint`).
+- The tests start only when all four models have all seeds, because the correction counts all four.
+- The tables show the standard deviation over the seeds. The runs with a tenth of the pairs enter the table with other decisions of
+  the analysis (`CHOICES`), without p-values.

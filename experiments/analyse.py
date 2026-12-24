@@ -53,9 +53,11 @@ SECONDARY = {"dr": ("auroc", "macro_f1", "nll"), "dme": ("auprc", "macro_f1", "n
 ORDINAL_ONLY, BINARY_ONLY = {"qwk"}, {"sensitivity", "specificity"}
 DECISION_METRICS = ("accuracy", "balanced_accuracy", "macro_f1", "qwk")  # all others do not change with the cuts
 EXTERNAL_METRICS = ("qwk", "auroc", "balanced_accuracy", "macro_f1", "ece")
+PUBLISHED = tuple(n for group in ("published", "focus") for n in GROUPS[group] if not n.endswith("_10"))  # models/published.py
 ROBUSTNESS = (FULL, UNPAIRED_ONLY, "ablation_hsl_pspl_tcuf", "mechanism_no_distillation", "fusion_concat", "fusion_concat_joint_only", "fusion_transformer",
-              "fusion_product", "fusion_fixed_weight", *SOURCES)
-CHOICES = (FULL, UNPAIRED_ONLY, *GROUPS["fusion"], *CONVENTIONAL, *WEIGHTS, *SOURCES)
+              "fusion_product", "fusion_fixed_weight", *PUBLISHED, *SOURCES)
+FEW_PUBLISHED = ("efficiency_retinahmf_10", "efficiency_concat_10", *(f"{n}_10" for n in PUBLISHED))  # with a tenth of the paired patients
+CHOICES = (FULL, UNPAIRED_ONLY, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, *WEIGHTS, *SOURCES, *FEW_PUBLISHED)
 # Without paired eyes no OCT image has a DR grade, so that the DR answer is that of the photograph whatever the fusion does.
 DME_ONLY = ("fusion rule, no paired eyes", "one image, no paired eyes")
 LEVEL_CUTS, UNCALIBRATED, GAIN = "level_cuts", "uncalibrated", "gain"
@@ -88,8 +90,17 @@ OTHER_FUSIONS = ("product", "concat", "transformer")  # with a curve of their ow
 FEWER_PAIRS = [(f"efficiency_retinahmf_{s}", f"efficiency_{c}_{s}") for s in (0, 10, 25, 50) for c in OTHER_FUSIONS]
 GAIN_OF_PAIRS = [(CURVES[c][1] if s == 100 else f"efficiency_{c}_{s}", f"efficiency_{c}_0") for c in ("retinahmf", *OTHER_FUSIONS) for s in (10, 25, 50, 100)]
 LONGER_NO_PAIRS = [("length_no_pairs", "length_retinahmf"), ("length_no_pairs", FULL)]
+# The published models came last, when all other results were known. Their settings and these families were fixed
+# before any test result of theirs was read (docs/published_models.md). The first family is the main one, the others
+# are exploratory. They are families of their own, so that no earlier p-value changes.
+PUBLISHED_PAIRS = [("published models", "complete", FULL, n) for n in PUBLISHED]
+PUBLISHED_PAIRS += [("published models, few pairs", "complete", "efficiency_retinahmf_10", f"{n}_10") for n in PUBLISHED]
+PUBLISHED_PAIRS += [("published models against concatenation", "complete", "fusion_concat", n) for n in PUBLISHED]
+PUBLISHED_PAIRS += [(f"published models, {c}", c, FULL, n) for c in ("missing_oct", "missing_fundus", "degraded_both_seen", "degraded_both_unseen") for n in PUBLISHED]
+BETTER_IMAGE = {"dr": "unimodal_fundus", "dme": "unimodal_oct"}  # known from the other results; its family is "published models against one image"
+JOINT = ("fusion", "published models")  # both compare the full model with other fusions, so they are also corrected together
 OTHER_TRAINING = (FULL, "efficiency_pairs_only_100", *CONVENTIONAL, *SOURCES)  # what the training without paired eyes is compared with
-CALIBRATION_RUNS = (*SOURCES, *WEIGHTS, *GROUPS["fusion"], *CONVENTIONAL, FULL, UNPAIRED_ONLY, *(f"efficiency_{c}_0" for c in OTHER_FUSIONS))
+CALIBRATION_RUNS = (*SOURCES, *WEIGHTS, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, FULL, UNPAIRED_ONLY, *(f"efficiency_{c}_0" for c in OTHER_FUSIONS))
 
 
 def metric_names(classes: int, ordinal: bool) -> list[str]:
@@ -197,7 +208,7 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
     """Holm's correction acts inside each family and task on the primary metric.
 
     The families were fixed in advance, except DR_ONLY, "before the calibration" and those of SITUATION_PAIRS,
-    UNPAIRED_IMAGES, FEW_PAIRS, FEWER_PAIRS, GAIN_OF_PAIRS and LONGER_NO_PAIRS, see the comments above.
+    UNPAIRED_IMAGES, FEW_PAIRS, FEWER_PAIRS, GAIN_OF_PAIRS, LONGER_NO_PAIRS and PUBLISHED_PAIRS, see the comments above.
     FIELD_PAIRS, "wide-field eyes" and two rows of the group "mechanism" (softplus evidence, reliability on the
     same patients) were planned after first results of earlier versions, but before the final runs.
     """
@@ -215,7 +226,7 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
     pairs += [(DR_ONLY[0], (UNPAIRED_ONLY, LEVEL_CUTS), b) for b in (plain(FULL), (FULL, LEVEL_CUTS), plain(UNPAIRED_ONLY))]
     pairs += [(DR_ONLY[1], (f"efficiency_{c}_0", LEVEL_CUTS), plain(CURVES[c][1])) for c in OTHER_FUSIONS]
     pairs += [("which pairs matter", plain(FULL), plain(n)) for n in ("efficiency_no_pairing_100", "efficiency_primary_pairs_100")]
-    pairs += [(family, (a, c), (b, c)) for family, c, a, b in SITUATION_PAIRS]
+    pairs += [(family, (a, c), (b, c)) for family, c, a, b in (*SITUATION_PAIRS, *PUBLISHED_PAIRS)]
     pairs += [("unpaired images in stage 3", plain(a), plain(b)) for a, b in UNPAIRED_IMAGES]
     pairs += [("end-to-end training on few pairs", plain(a), plain(b)) for a, b in FEW_PAIRS]
     pairs += [("fusion methods, fewer pairs", plain(a), plain(b)) for a, b in FEWER_PAIRS]
@@ -226,13 +237,26 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
     jobs += [(cfg, "modality, eyes with DR", plain(FULL), plain(s), "dme", "diabetic", replicates) for s in SOURCES]
     jobs += [(cfg, "wide-field eyes", plain(a), plain(b), task, "wide", replicates)
              for a, b in (*((FULL, s) for s in SOURCES), (UNPAIRED_ONLY, FULL)) for task in PRIMARY]
+    jobs += [(cfg, "published models against one image", plain(BETTER_IMAGE[task]), plain(n), task, "primary", replicates) for n in PUBLISHED for task in PRIMARY]
     return [job for job in jobs if {job[2][0], job[3][0]} <= available]
 
 
+def only_complete_families(jobs: list[tuple], seeds: dict[str, list[int]]) -> list[tuple]:
+    """Holm's correction counts all four published models, so none of them is tested before each has the seeds of the full model."""
+    waiting = [n for n in seeds if n.startswith("published_") and seeds[n] != seeds[FULL]]
+    if not waiting:
+        return jobs
+    print(f"No tests with the published models yet, these runs are not finished: {', '.join(waiting)}")
+    return [job for job in jobs if not job[1].startswith("published models")]
+
+
 def correct(table: pd.DataFrame) -> pd.DataFrame:
-    table["p_holm"] = np.nan
-    for _, rows in table[table["primary"]].groupby(["family", "task"]).groups.items():
-        table.loc[rows, "p_holm"] = holm(table.loc[rows, "p"].tolist())
+    """Holm's correction inside each family and task, and as a check over the two families of JOINT together."""
+    table["p_holm"], table["p_joint"] = np.nan, np.nan
+    primary = table[table["primary"]]
+    for column, part, keys in (("p_holm", primary, ["family", "task"]), ("p_joint", primary[primary["family"].isin(JOINT)], "task")):
+        for _, rows in part.groupby(keys).groups.items():
+            table.loc[rows, column] = holm(table.loc[rows, "p"].tolist())
     return table
 
 
@@ -399,7 +423,7 @@ def analysis_choices(cfg: dict, name: str) -> list[dict]:
 
 
 def encoder_tests(cfg: dict, replicates: int) -> list[dict]:
-    """The classifiers of training/pretrain.py, limited to the images of the present manifest.
+    """The classifiers of training/pretrain.py that start from ImageNet weights, limited to the images of the present manifest.
 
     Stage 1 reads one B-scan, so the volumes of the Duke set are left out.
     """
@@ -407,6 +431,8 @@ def encoder_tests(cfg: dict, replicates: int) -> list[dict]:
     listed = table.loc[table["split"].isin(("test", "external")), ["fundus_path", "oct_paths"]].agg("".join, axis=1)
     rows = []
     for path in sorted(resolve(cfg["paths"]["results"]).parent.glob("stage1_*.npz")):
+        if path.stem.endswith("_scratch"):  # a part of FOCUS, trained from random weights
+            continue
         backbone = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["backbone"]
         with np.load(path) as file:
             data = dict(file)
@@ -460,7 +486,7 @@ def main(cfg: dict, replicates: int, workers: int, paired_replicates: int = PAIR
     jobs += [(cfg, n, t, "paired", UNCALIBRATED, "primary", ("ece", "nll"), replicates) for n in CALIBRATION_RUNS if n in available for t in PRIMARY]
     external = [(s["name"], t) for s in cfg["evaluation"]["external_sets"] for t in s["views"]]
     jobs += [(cfg, n, t, s, "complete", "all", EXTERNAL_METRICS, replicates) for n in scope for s, t in external]
-    contrasts = comparison_jobs(cfg, available, paired_replicates)
+    contrasts = only_complete_families(comparison_jobs(cfg, available, paired_replicates), seeds)
     evidential = [n for n in (FULL, UNPAIRED_ONLY) if n in available]
     judged = [n for n in (FULL, SAME_PATIENTS, UNPAIRED_ONLY) if n in available]
     with ProcessPoolExecutor(workers) as pool:

@@ -230,6 +230,10 @@ class TokenSource:
     def shape(self, kind: str) -> tuple[int, ...]:
         return self.tokens[kind].shape[1:]
 
+    def read(self, kind: str, row: np.ndarray) -> np.ndarray:
+        """Token grids of the given cache rows (N, tokens, C)."""
+        return self.tokens[kind][row]
+
     def unpaired_rows(self, store: RetinaStore, role: str) -> np.ndarray:
         """Cached rows of the split "fuse", whose patients the encoders were never fitted on.
 
@@ -252,7 +256,7 @@ class TokenSource:
             row = info["clean"][index]
         if (row < 0).any():
             raise KeyError(f"no cached {kind} tokens for this use; run training.extract_tokens again")
-        tokens, quality = torch.from_numpy(self.tokens[kind][row]), torch.from_numpy(info["quality"][row])
+        tokens, quality = torch.from_numpy(self.read(kind, row)), torch.from_numpy(info["quality"][row])
         if self.device.type == "cuda":
             tokens = tokens.pin_memory()  # so that the copy runs beside the calculations
         return tokens.to(self.device, non_blocking=True).float(), quality.to(self.device, non_blocking=True).float()

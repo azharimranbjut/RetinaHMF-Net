@@ -8,6 +8,7 @@ from utils.config import resolve
 from .backbone import DualEncoder
 from .baselines import BaselineModel, EarlyFusionEncoder
 from .encoders import ImageEncoder, PrecomputedTokens
+from .published import MODELS as PUBLISHED_MODELS
 from .retinahmf import RetinaHMF
 
 
@@ -20,9 +21,9 @@ def build_encoder(cfg: dict, modality: str, pretrained: bool) -> ImageEncoder:
 
 
 def stage1_encoder(cfg: dict, modality: str) -> ImageEncoder:
-    """The encoder with the weights of stage 1 (unpaired data only)."""
+    """The encoder with the weights of stage 1 (unpaired data only), ``model.stage1`` names another stage-1 training."""
     encoder = build_encoder(cfg, modality, pretrained=False)
-    encoder.load_backbone(resolve(cfg["paths"]["checkpoints"]) / f"pretrain_{modality}.pt")
+    encoder.load_backbone(resolve(cfg["paths"]["checkpoints"]) / f"pretrain_{modality}{cfg['model'].get('stage1', '')}.pt")
     return encoder
 
 
@@ -47,6 +48,8 @@ def build_model(cfg: dict, token_dims: dict[str, int] | None = None) -> nn.Modul
     else:
         raise ValueError(f"unknown model.init: {m['init']}")
     encoder = DualEncoder(*parts, m["dim"])
+    if m["fusion"] in PUBLISHED_MODELS:
+        return PUBLISHED_MODELS[m["fusion"]](encoder, tasks, m)
     return RetinaHMF(encoder, tasks, m) if m["fusion"] == "evidence" else BaselineModel(encoder, tasks, m)
 
 

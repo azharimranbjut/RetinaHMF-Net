@@ -82,7 +82,7 @@ def test_reliability_can_be_learned_together_with_the_evidence(cfg, store, token
 
 
 @pytest.mark.skipif(DEVICE.type != "cuda", reason="only operations of a GPU can be recorded")
-@pytest.mark.parametrize("fusion", ["evidence", "concat", "cross_attention", "transformer", "dempster"])
+@pytest.mark.parametrize("fusion", ["evidence", "concat", "cross_attention", "transformer", "dempster", "eyemost", "imdr", "edrl"])
 def test_recorded_steps_train_the_same_network(cfg, store, tokens, fusion):
     """They must repeat the random numbers of the dropout too; another seed shows how much those matter."""
     states = []
@@ -91,10 +91,11 @@ def test_recorded_steps_train_the_same_network(cfg, store, tokens, fusion):
                                       "model.fusion": fusion, "train.record": record})
         seed_everything(0)
         model = build_model(short, tokens.dims)
+        start = {name: x.clone().to(DEVICE) for name, x in model.state_dict().items()}
         torch.cuda.manual_seed(seed)
         states.append(fit(short, store, model, tokens, log=lambda _: None)[0].state_dict())
-    gap = [max((states[0][name].float() - other[name].float()).abs().max().item() for name in states[0]) for other in states[1:]]
-    assert gap[0] < 0.2 * gap[1], gap
+    gap = [max((states[0][name].float() - other[name].float()).abs().max().item() for name in states[0]) for other in (*states[1:], start)]
+    assert gap[0] < (0.02 * gap[2] if fusion == "eyemost" else 0.2 * gap[1]), gap  # EyeMoSt+ draws no random numbers, so its own training is the measure
 
 
 def test_explanations_are_consistent_and_faithful(cfg, store, trained):

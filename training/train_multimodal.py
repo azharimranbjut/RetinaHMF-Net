@@ -13,6 +13,7 @@ import yaml
 
 from evaluation.evaluate import evaluate_run, headline
 from models.build import build_model, count_parameters
+from training.anchor import anchored
 from training.engine import fit
 from training.retina_dataset import PixelSource, RetinaStore, TokenSource
 from utils.common import get_device, seed_everything, write_json
@@ -31,9 +32,15 @@ def run(cfg: dict, name: str, store: RetinaStore | None = None, tokens: TokenSou
     store = store or RetinaStore(cfg)
     store.use_fold(cfg["data"]["fold"], cfg["data"]["folds"])
     store.use_photographs(cfg["data"]["wide_field"])
+    anchor_info = None
     if cfg["train"]["encoder"] == "frozen":
         source = tokens or TokenSource(cfg, device)
+        if cfg["model"]["fusion"] == "focus":
+            source, anchor, anchor_info = anchored(cfg, store, source, log)
+            seed_everything(cfg["seed"])  # the network starts as if the anchor had not been trained before it
         model, new_source = build_model(cfg, source.dims), lambda: source
+        if cfg["model"]["fusion"] == "focus":
+            model.anchor.load(anchor)
     elif cfg["train"]["encoder"] == "finetune":
         source = PixelSource(cfg, device, cfg["seed"])
         model, new_source = build_model(cfg), lambda: PixelSource(cfg, device, cfg["evaluation"]["corruption_seed"])
@@ -46,6 +53,8 @@ def run(cfg: dict, name: str, store: RetinaStore | None = None, tokens: TokenSou
     started = time.time()
     results = evaluate_run(cfg, store, model, new_source, folder)
     info |= {"evaluation_seconds": time.time() - started, "parameters": count_parameters(model)}
+    if anchor_info is not None:
+        info["anchor"] = anchor_info
     (folder / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     if cfg["train"]["save_checkpoint"]:
         torch.save({"model": model.state_dict(), "operating_point": results["operating_point"], "config": cfg}, folder / "model.pt")

@@ -9,7 +9,8 @@ the GPU driver, new ones take over its runs.
 
 Every run is a set of overrides on configs/default.yaml, so all methods share the folds, the
 stage-1 encoders, the unpaired data, the steps of the joint training and the evaluation code.
-The networks of the group "endtoend" are the exception: they learn from the pixels of the pairs.
+The networks of the group "endtoend" are the exception: they learn from the pixels of the pairs. The
+group "focus" trains a small network on pixels before its fusion; it needs training.anchor once.
 """
 from __future__ import annotations
 
@@ -56,6 +57,14 @@ def one_modality(kind: str) -> dict:
 
 
 FUSION_RULES = ("concat", "gated", "bilinear", "cross_attention", "transformer", "average", "product", "dempster")
+# Published models rebuilt on the same encoders (models/published.py) with all pairs and with those of a tenth of the
+# patients. They were added after the results of all other methods were known; their settings were fixed before their own.
+FEW = {"train.paired_fraction": 0.1}
+
+
+def published(*kinds: str) -> dict[str, dict]:
+    runs = {f"published_{kind}": FAIR | {"model.fusion": kind} for kind in kinds}
+    return runs | {f"{name}_10": overrides | FEW for name, overrides in runs.items()}
 FRACTIONS = (0.0, 0.1, 0.25, 0.5)
 # Curve label -> (overrides, name of the finished run that is its 100 % point).
 CURVES: dict[str, tuple[dict, str]] = {
@@ -139,6 +148,8 @@ GROUPS: dict[str, dict[str, dict]] = {
         "length_fundus": LONGER | one_modality("fundus"),
         "length_oct": LONGER | one_modality("oct"),
     },
+    "published": published("eyemost", "imdr", "edrl"),
+    "focus": published("focus"),
     "endtoend": {
         "endtoend_concat": CONVENTIONAL | {"model.fusion": "concat"},
         "endtoend_early": CONVENTIONAL | {"model.fusion": "early"},  # channel stacking needs both images of an eye
@@ -152,7 +163,7 @@ def finished(cfg: dict, name: str, seed: int, fold: int) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--groups", nargs="*", default=[g for g in GROUPS if g != "endtoend"], choices=list(GROUPS))
+    parser.add_argument("--groups", nargs="*", default=[g for g in GROUPS if g not in ("endtoend", "focus")], choices=list(GROUPS))
     parser.add_argument("--only", nargs="*", help="run names; overrides --groups")
     parser.add_argument("--seeds", nargs="*", type=int, default=[0, 1, 2])
     parser.add_argument("--minutes", type=float, default=float("inf"), help="do not start new runs after this time")

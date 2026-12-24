@@ -22,7 +22,7 @@ from matplotlib.ticker import MaxNLocator
 
 from evaluation.metrics import risk_coverage
 from evaluation.results import Predictions, load
-from experiments.analyse import CONVENTIONAL, FULL, LEVEL_CUTS, PRIMARY, UNPAIRED_ONLY
+from experiments.analyse import CONVENTIONAL, FULL, LEVEL_CUTS, PRIMARY, PUBLISHED, UNPAIRED_ONLY
 from experiments.late_fusion import SOURCES, WEIGHTS
 from experiments.make_tables import CONDITION_NAMES, CURVE_NAMES, METRIC_NAMES, NAMES, SET_NAMES, TASKS, Results
 from experiments.run_experiments import CURVES, FRACTIONS, GROUPS
@@ -266,7 +266,8 @@ def fusion_differences(cfg: dict, r: Results) -> plt.Figure | None:
     networks = [n for n in GROUPS["fusion"] if n not in FIXED_RULES]
     return forest(r, [
         ("One modality", "modality", list(SOURCES)), ("Late fusion of these two", "fusion", list(WEIGHTS)),
-        ("Fusion network", "fusion", networks), ("Fixed rule", "fusion", list(FIXED_RULES)), ("Trained end to end on the pairs", "fusion", list(CONVENTIONAL)),
+        ("Fusion network", "fusion", networks), ("Fixed rule", "fusion", list(FIXED_RULES)), ("Published model, reimplemented", "published models", list(PUBLISHED)),
+        ("Trained end to end on the pairs", "fusion", list(CONVENTIONAL)),
     ])
 
 

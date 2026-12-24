@@ -104,6 +104,8 @@ powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 | Stage 3, one run | `training.train_multimodal --name test --set data.fold=1 train.paired_fraction=0.25` | `results/runs/test` |
 | Stage 3, all methods | `experiments.run_experiments --workers 3` (`--groups`, `--seeds`, `--list`) | `results/runs` |
 | Networks trained from the pixels of the paired eyes, with all and with fewer pairs | `experiments.run_experiments --groups endtoend` (one worker, needs the whole GPU) | `results/runs` |
+| Published fusion models (EyeMoSt+, IMDR, EDRL), rebuilt on the same encoders (`models/published.py`) | `experiments.run_experiments --groups published` | `results/runs` |
+| FOCUS, which also trains a small network from the pixels (`training/anchor.py`) | `experiments.run_experiments --groups focus` (one worker, needs the whole GPU), after the steps `fundus_scratch`, `oct_scratch` and `views` of `experiments.reproduce` | `results/runs` |
 | Evidence function and reliability, compared on held-out training images | `experiments.evidence_function` | `results/analysis/evidence_function.csv` |
 | Statistics | `experiments.analyse --workers 6` | `results/analysis` |
 | Counts and single eyes of the case study | `experiments.case_study` | `results/analysis/case_*.csv` |
