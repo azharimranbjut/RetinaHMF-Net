@@ -668,6 +668,8 @@ def js_logits(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 class Edrl(PublishedModel):
     """EDRL: one network answers complete and incomplete eyes, and a self-distillation brings these answers together."""
 
+    js_weight = 1.0  # of the Jensen-Shannon divergence between the answers
+
     def __init__(self, encoder: DualEncoder, tasks: tuple[str, ...], cfg: dict) -> None:
         super().__init__(encoder, tasks, cfg)
         self.network = nn.ModuleDict({t: EdrlNetwork(encoder.dim, self.classes[t], 10 * i + 100) for i, t in enumerate(self.tasks)})
@@ -695,8 +697,14 @@ class Edrl(PublishedModel):
                 if len(place) == 0:
                     continue
                 discrepancy = multi_kernel_mmd(one["features"][place], full["features"])  # as in the released code, both sides learn
-                losses[f"edrl_distil_{m}"] = 0.5 * DISTIL * (discrepancy + js_logits(one["logits"][place], full["logits"]))
+                losses[f"edrl_distil_{m}"] = 0.5 * DISTIL * (discrepancy + self.js_weight * js_logits(one["logits"][place], full["logits"]))
         return losses
+
+
+class EdrlNoJs(Edrl):
+    """A check of the comparison: the released code switches off the Jensen-Shannon divergence of the paper and keeps only the discrepancy of the features."""
+
+    js_weight = 0.0
 
 
 # ------------------------------------------------------------------------------------------------- FOCUS
@@ -819,4 +827,4 @@ class Focus(PublishedModel):
         return {"logits": (weight * logits).sum(-1).float(), "general": general, "specific": specific, "anchor": anchor, "fused": fused, "weight": weight}
 
 
-MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus, "eyemost_summed_ranking": EyeMoStSummedRanking, "eyemost_no_ranking": EyeMoStNoRanking, "imdr_no_bound": ImdrNoBound}
+MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus, "eyemost_summed_ranking": EyeMoStSummedRanking, "eyemost_no_ranking": EyeMoStNoRanking, "imdr_no_bound": ImdrNoBound, "edrl_no_js": EdrlNoJs}

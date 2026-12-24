@@ -54,7 +54,7 @@ ORDINAL_ONLY, BINARY_ONLY = {"qwk"}, {"sensitivity", "specificity"}
 DECISION_METRICS = ("accuracy", "balanced_accuracy", "macro_f1", "qwk")  # all others do not change with the cuts
 EXTERNAL_METRICS = ("qwk", "auroc", "balanced_accuracy", "macro_f1", "ece")
 PUBLISHED = tuple(n for group in ("published", "focus") for n in GROUPS[group] if not n.endswith("_10"))  # models/published.py
-PUBLISHED_CHECKS = tuple(GROUPS["published_check"])  # other versions of two published models; rows of a table, never tested
+PUBLISHED_CHECKS = tuple(GROUPS["published_check"])  # other versions of three published models; rows of a table, never tested
 ROBUSTNESS = (FULL, UNPAIRED_ONLY, "ablation_hsl_pspl_tcuf", "mechanism_no_distillation", "fusion_concat", "fusion_concat_joint_only", "fusion_transformer",
               "fusion_product", "fusion_fixed_weight", *PUBLISHED, *SOURCES)
 FEW_PUBLISHED = ("efficiency_retinahmf_10", "efficiency_concat_10", *(f"{n}_10" for n in PUBLISHED))  # with a tenth of the paired patients
@@ -481,7 +481,7 @@ def main(cfg: dict, replicates: int, workers: int, paired_replicates: int = PAIR
     jobs += [(cfg, n, t, "paired", "complete", "all", None, replicates) for n in heads for t in PRIMARY]
     jobs += [(cfg, n, "dme", "paired", "complete", "diabetic", None, replicates) for n in heads]
     jobs += [(cfg, n, t, "paired", "complete", "wide", None, replicates) for n in heads for t in PRIMARY]
-    jobs += [(cfg, n, t, "paired", c, "primary", few[t], replicates) for n in ROBUSTNESS for t in PRIMARY for c in CONDITIONS]
+    jobs += [(cfg, n, t, "paired", c, "primary", few[t], replicates) for n in (*ROBUSTNESS, *(c for c in PUBLISHED_CHECKS if c in available)) for t in PRIMARY for c in CONDITIONS]
     jobs += [(cfg, n, t, "paired", f"rule_{r}", "primary", few[t], replicates) for n in (FULL, UNPAIRED_ONLY) for t in PRIMARY for r in RULES]
     jobs += [(cfg, n, "dr", "paired", LEVEL_CUTS, "primary", DECISION_METRICS, replicates) for n in ON_THE_CURVES if n in available]
     jobs += [(cfg, n, t, "paired", UNCALIBRATED, "primary", ("ece", "nll"), replicates) for n in CALIBRATION_RUNS if n in available for t in PRIMARY]

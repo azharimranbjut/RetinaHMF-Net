@@ -273,3 +273,17 @@ The 120 main runs ended at 21:59 and the 75 runs of the checks at 22:05. Apart f
 results were read for the first time at 22:16, after commit 79f3818. All 1,260 earlier comparisons and all earlier values stayed the same.
 After the reading, only the presentation changed: the table of the main comparison also shows the joint p-values. No run was repeated or left
 out.
+
+### Seventh amendment, 2026-12-24, 23:10: one more check, planned after the results were known
+
+An independent reader of the finished text pointed out that EDRL is the only model that RetinaHMF-Net exceeds significantly, and that our
+version of it departs from the released code. The paper of EDRL brings the answers of its two branches together with a Jensen-Shannon
+divergence and does not state its weight. In the released code, this line is commented out, and only the discrepancy of the features is left.
+Our version follows the paper with the weight 1.
+
+- `check_edrl_no_js` trains EDRL without this divergence, as in the released code, with all pairs (5 folds x 3 seeds, 15 runs). It is a row
+  of the table with the checks, belongs to no family of tests and is reported in any case.
+- The rule of the sixth amendment now holds for EDRL too: RetinaHMF-Net is called better than EDRL only if its primary metric is also higher
+  than that of this version.
+- The values of all checks are also computed for missing and degraded images. The rule holds there as well, for every model with a check.
+- This check can only take away an advantage of RetinaHMF-Net. No other run, test or p-value changes.

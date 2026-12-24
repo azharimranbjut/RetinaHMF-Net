@@ -412,7 +412,7 @@ def pairs_of(kind):
 def own_losses(kind, t="dme"):
     """The model, its answers, its own losses before the scale, and the labels of the eyes with each image and with both."""
     model, batch, _ = pairs_of(kind)
-    ask = model.network[t] if kind == "edrl" else lambda key, part, on: (model.teacher if key == "both" else model.student)[t](part, on)
+    ask = model.network[t] if kind.startswith("edrl") else lambda key, part, on: (model.teacher if key == "both" else model.student)[t](part, on)
     _, results = model.answer_by_rows(t, model.encode(batch), batch, ask)
     usable = model.usable(t, batch)
     return model, results, model._losses(t, batch[t], usable, results), [batch[t][usable[:, m]] for m in (0, 1)], batch[t][usable.all(1)]
@@ -529,6 +529,24 @@ def test_edrl_own_losses_by_hand():
     matching = sum(prototype_loss(results[m]["similarity"][m], results[m]["across"][m], y_one[m]) for m in (0, 1))
     assert torch.allclose(losses["edrl_matching"], 0.3 * matching)
     assert torch.allclose(losses["edrl_correlation"], 0.001 * correlation_loss(both["common"], both["unique"]))
+
+
+def test_edrl_without_the_divergence_keeps_all_other_losses(monkeypatch):
+    whole, check = own_losses("edrl"), own_losses("edrl_no_js")
+    assert set(whole[2]) == set(check[2])
+    model, results, losses, _, y_pair = check
+    _, batch, _ = pairs_of("edrl_no_js")
+    pair = model.usable("dme", batch)
+    for m in (0, 1):
+        place = [i for i, eye in enumerate(torch.nonzero(pair[:, m]).flatten().tolist()) if pair[eye].all()]
+        assert len(place) == len(y_pair)
+        features, js = multi_kernel_mmd(results[m]["features"][place], results["both"]["features"]), js_logits(results[m]["logits"][place], results["both"]["logits"])
+        assert torch.allclose(losses[f"edrl_distil_{m}"], 0.5 * features) and js > 0
+        monkeypatch.setattr(model, "js_weight", 1.0)
+        again = model._losses("dme", batch["dme"], pair, results)
+        assert torch.allclose(again[f"edrl_distil_{m}"], 0.5 * (features + js))
+        assert all(torch.equal(again[n], losses[n]) for n in losses if "distil" not in n)
+        monkeypatch.undo()
 
 
 def test_edrl_joint_point_is_the_product_of_the_two():

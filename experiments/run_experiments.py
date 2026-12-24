@@ -154,14 +154,15 @@ GROUPS: dict[str, dict[str, dict]] = {
     },
     "published": published("eyemost", "imdr", "edrl"),
     "focus": published("focus"),
-    # Rows of a table without tests: EyeMoSt+ trained longer, with the ranking loss of its released code and without this loss, and IMDR
-    # without the bound whose weight its paper leaves open.
+    # Rows of a table without tests: EyeMoSt+ trained longer, with the ranking loss of its released code and without this loss, IMDR
+    # without the bound whose weight its paper leaves open, and EDRL without the divergence that its released code switches off.
     "published_check": {
         "check_eyemost_longer": LONGER | FAIR | REPORTED | {"model.fusion": "eyemost"},
         "check_eyemost_summed": FAIR | REPORTED | {"model.fusion": "eyemost_summed_ranking"},
         "check_eyemost_summed_longer": LONGER | FAIR | REPORTED | {"model.fusion": "eyemost_summed_ranking"},
         "check_eyemost_no_ranking": FAIR | REPORTED | {"model.fusion": "eyemost_no_ranking"},
         "check_imdr_no_bound": FAIR | {"model.fusion": "imdr_no_bound"},
+        "check_edrl_no_js": FAIR | {"model.fusion": "edrl_no_js"},
     },
     "endtoend": {
         "endtoend_concat": CONVENTIONAL | {"model.fusion": "concat"},
