@@ -133,9 +133,14 @@ def check_views(cfg: dict, kind: str, count: int = 64) -> dict[str, tuple[float,
 
 
 @torch.no_grad()
-def image_vectors(anchor: torch.nn.Module, cfg: dict, device: torch.device, batch: int = 256) -> dict[str, np.ndarray]:
-    """Mean token of every stored image after the projection of the anchor: all that its fusion needs of an image."""
+def image_vectors(anchor: torch.nn.Module, cfg: dict, device: torch.device, batch: int = 64) -> dict[str, np.ndarray]:
+    """Mean token of every stored image after the projection of the anchor: all that its fusion needs of an image.
+
+    The batches are small, so that two runs fit side by side into 8 GB; Windows would move the rest to the slow main memory.
+    """
     out, encoder = {}, anchor.encoder
+    if device.type == "cuda":
+        torch.cuda.empty_cache()  # returns the memory that the training of the anchor held
     for kind, network, proj in (("fundus", encoder.fundus_encoder, encoder.fundus_proj), ("oct", encoder.oct_encoder, encoder.oct_proj)):
         images = np.load(view_file(cfg, kind), mmap_mode="r")
         parts = []
