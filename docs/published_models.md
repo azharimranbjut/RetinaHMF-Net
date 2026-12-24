@@ -27,19 +27,21 @@ EyeMoSt+ (Zou et al., Med Image Anal 2024): per modality and task NIG heads (gam
 IMDR (Liu et al., AAAI 2025): class proxies (Gaussian, 750 samples, mean of the 150 most similar), product of experts with Gaussian prior,
   shared q/k/v projector, cross-attention of the fused sample plus self-attention per modality, CLUB mutual information (0.001), proxy loss (0.5 per modality),
   KL to N(0,1) 0.01, teacher (both images) and student (one image) trained together, feature and logit distillation (tau 2, weight 1).
-  Some of these settings were corrected before any result was read, see the third amendment below.
+  Some of these settings were corrected before any result was read, see the third and the fourth amendment below.
 EDRL (Wang et al., MICCAI 2025): essence points with MLP-predicted Gaussians (800 samples, top 100), matching loss 0.3 with 2K-1 negatives,
   KL 0.01, common/unique split of projected tokens guided by sampled essence points, cross-correlation loss 0.001, one network for complete and
   incomplete inputs, self-distillation MK-MMD (5 RBF kernels) + JS divergence, weight 1 each.
   Some of these settings were corrected before any result was read, see the third amendment below.
-FOCUS (Zeng et al., AAAI 2027, in press, no code): shared/specific mappers, class token attention, orthogonality, CMD (order 5) alignment, synergy anchor
+FOCUS (Zeng et al., AAAI 2027, in press; the repository named in the paper held no code in December 2026): shared/specific mappers, class token attention, orthogonality, CMD (order 5) alignment, synergy anchor
   (two ResNet-18 from scratch: stage 1 on unpaired images, then 800 joint steps from pixels on the same data; frozen), InfoNCE grounding (tau 0.1),
   class-wise routing over general, anchor and specific branches; lambdas 0.1 (not given in the paper).
-  Also not given in the paper and chosen here, before any result: routing temperature 1.0, 4 attention heads, dropout 0.1; the mean token of an
+  Also not given in the paper and chosen here, before any result (in the code from the first run on, written down here at 18:18, when one run
+  had finished unread): order 5 of the CMD, temperature 0.1 of InfoNCE, routing temperature 1.0, 4 attention heads, dropout 0.1; the mean token of an
   image as its foundation feature; mappers, fusion and router with two layers of 128 units and GELU; one attention layer without residual,
   normalisation or feed-forward part; tanh as the bound inside the CMD only; architecture, fusion and training of the anchor.
   Budget of the anchor in stage 1: ResNet-18 from random weights, 8000 (fundus) and 6000 (OCT) steps of 64 images, learning rate 5e-4. Its joint
-  training uses the paired patients of the run and all unpaired training images. The paper describes no unpaired data, so this favours FOCUS.
+  training uses the paired patients of the run and all unpaired training images. The paper does not say whether its anchor also learned from
+  patients with a single image, so this may favour FOCUS.
   The study scores each single image of a pair, which replaces the random dropping of modalities in the paper. The three auxiliary losses use the
   answer from all images that are present. CMD and InfoNCE see the common batch of 16 pairs and 32 unpaired eyes, not 256 patients.
 
@@ -89,10 +91,11 @@ test result of the published models when they were corrected. The first 30 runs 
   targets of all classes. The label loss scores the same classes (`train.partitions: decision`), because the cuts between finer grades
   have no meaning for a model without them. The model therefore learns nothing from the finer DR grades of the unpaired images.
 - The own terms of the model weighed about four times too much against the cross-entropy of the fused answer, because this answer gets
-  only a part of the label loss. They are now scaled in every step by the share of the pairs in the labelled eyes, which restores the
-  published ratio.
+  only a part of the label loss. They are now scaled in every step by the part of the label loss that goes to this answer, which is
+  half the share of the pairs in the labelled eyes (about 0.24 for DR). With the division by 0.5 above, this restores the published ratio.
 - The ranking loss keeps its published weight of 10. On the toy data of the check, its gradient was at least ten times as large as
-  that of the cross-entropy, with the loss of the paper as well. One more set of 15 runs, `check_eyemost_no_ranking`, leaves it out,
+  that of the cross-entropy, also with the published loss terms alone. Both versions added up the pairs as the released code does, which
+  the fifth amendment corrects. One more set of 15 runs, `check_eyemost_no_ranking`, leaves it out,
   so that a weak result cannot be put down to this loss unnoticed. It is reported without a test and does not enter any family.
 
 Adaptations that stay: an eye with one image gets the distribution of this image, while the paper sets the missing input to zero and
@@ -142,8 +145,9 @@ Adaptations that stay
   together, while the paper trains the teacher first. The teacher learns from the paired eyes only, as in the paper, so the unpaired
   images reach only the student and the adapters. The paper also teaches its student with degraded images. Here every eye with two images
   is answered by the teacher, which sees degraded images through the augmentation that all methods share. The numbers of points (750 and
-  150) and the weights of the proxies and the KL term come from the released code. The weight of the mutual information, 0.001, has no
-  published source (see the corrections of 20:30).
+  150) and the weights of the proxies and the KL term come from the released code. The paper gives the number of points only as a share
+  of the training samples (its Fig. 6). Here this share could refer to about 244 paired eyes or to all training images, so the number of the
+  code was kept. The weight of the mutual information, 0.001, has no published source (see the corrections of 20:30).
 - EDRL: the paper states no weights. Those of the matching loss, the KL term, the correlation loss and the discrepancy and the numbers of
   points (800 and 100) come from the released code. The Jensen-Shannon divergence is switched off there, and its weight of 1 is a choice
   made here. The negatives are all other points of both modalities, 2K - 1 for an exact label as in Eq. 1, and the point of the same class
@@ -162,7 +166,7 @@ and all corrections described above were made before 20:02.
 
 ### Corrections of this description, 2026-12-24, 20:30 (no change of a setting or of the code)
 
-- FOCUS: only its InfoNCE loss sees all 48 eyes of a batch. CMD compares the 16 pairs, like the losses of IMDR and EDRL that compare eyes.
+- FOCUS: of its losses that compare eyes, only InfoNCE sees all 48 eyes of a batch. CMD compares the 16 pairs, like the losses of IMDR and EDRL that compare eyes.
 - EDRL: for the joint point, the released code draws nothing and adds the variance to the mean.
 - IMDR: the loss that teaches the two estimators of the mutual information is not scaled, because it reaches only these estimators. It
   still shares the clipping of the gradients with the rest of the network (see the fourth amendment). The weight of the bound, 0.001, has no published source: the paper leaves it open, and in the released code this
@@ -170,7 +174,10 @@ and all corrections described above were made before 20:02.
 - EyeMoSt+: delta and alpha are at most 20 and beta is at least 0.2, the defaults of the released training script. Its own losses are also
   divided by 0.5, the published weight of the cross-entropy of its fused answer.
 
-### Fourth amendment, 2026-12-24, 20:50 to 21:15: the bound of IMDR corrected, all of its runs repeated, two more checks
+### Fourth amendment, 2026-12-24, written 20:50 to 21:15: the bound of IMDR corrected, all of its runs repeated, two more checks
+
+The bound was changed at 20:39, and the first repeated run ended at 20:47. The fourth to sixth amendments were committed together at 22:09,
+after the last run had ended.
 
 A second review of the protocol asked to look at the training losses of IMDR before any of its results is read. Only training losses were
 looked at. No test or validation score of EyeMoSt+, IMDR or EDRL had been read by then.
@@ -185,7 +192,8 @@ IMDR
   minimizes the bound, so it gives no guidance here.
 - The 15 finished runs were set aside unread, and all 30 runs of IMDR are repeated. In the last 200 steps of the repeated runs, the loss of
   the estimator lies between 0.3 and 0.7 for DR and between 0.7 and 2.5 for DME with all pairs, and between 0.5 and 10.7 with a tenth of
-  them. It no longer grows without limit.
+  them (added at 22:01). It no longer grows without limit, but it does not always settle below 1, as the first version of this amendment had
+  expected.
 - The paper leaves the weight of this bound open, so 0.001 is a choice made here. An independent check trained small toy versions and found
   that the bound can lower the results of the answer from both images there. So one more set of 15 runs, `check_imdr_no_bound`, trains
   IMDR without the bound and its estimators. It is a row of a table without a test, and it was planned before any result of IMDR was read.
@@ -197,7 +205,7 @@ EDRL
 Number of training steps
 - The review also asked whether 800 steps are enough for the published models. The label loss on the training images, median over the runs
   at the end of the training (DR and DME), is 0.194 and 0.127 for plain concatenation, 0.162 and 0.116 for EDRL (7 runs) and 0.210 and
-  0.152 for FOCUS, so these two learn as fast as the other methods. EyeMoSt+ does not. Its loss has another scale, with a lowest value of
+  0.152 for FOCUS, so these two learn as fast as the other methods. EyeMoSt+ does not. Its loss has another scale, with a value of
   0.551 and 0.313 if every class is regressed exactly, and it ends at 0.849 and 0.443 with its ranking loss and at 0.665 and 0.351 without.
 - Therefore one more set of 15 runs, `check_eyemost_longer` (now `check_eyemost_summed_longer`, see the fifth amendment), trains EyeMoSt+ with 2400 steps. Like the check without the ranking loss, it
   is a row of a table without a test. The runs with 800 steps stay the main comparison, and the longer ones are reported whatever they show.
@@ -211,8 +219,9 @@ Notes that change no setting
   for degraded images, a student that learns from them, is therefore missing there.
 - EyeMoSt+: the image with fewer degrees of freedom in most classes counts as the first one in the fusion, as in the released code. With one
   image, the answer is the distribution of this image, which avoids a fusion with an empty input.
-- EyeMoSt+: its probabilities are flat by construction (at most 0.576 for three classes), so it needs a temperature far below 1. The prior
-  of the calibration, which favours temperatures near 1, therefore costs it a little in the ECE and the NLL. QWK and AUROC are not affected.
+- EyeMoSt+: its probabilities are flat, because its likelihoods pull the locations to 0 and 1 (0.576 for the right one of three classes if all
+  are exact), so it needs a temperature far below 1. The prior of the calibration, which favours temperatures near 1, therefore costs it a
+  little in the ECE and the NLL. QWK and AUROC are not affected.
 - EyeMoSt+ is the exception to the common label loss in the first part of this file. Its regression needs a value for every class, so its
   label loss scores the three reported DR classes and the two DME classes instead of the finer classes of the unpaired datasets.
 - FOCUS: the InfoNCE loss counts all other eyes of a batch as negatives, as in the paper. With 13 paired patients, one of them is often the
@@ -237,7 +246,10 @@ this change was made. It rests on the equations of the paper, on toy data and on
 - Correction: the ranking loss is the mean over the labelled pairs of a batch, like the other terms. The 30 runs of EyeMoSt+ are repeated.
 - The sum of the released code stays as a check. The 15 finished runs with all pairs were renamed from `published_eyemost` to
   `check_eyemost_summed`, and the finished runs with 2400 steps from `check_eyemost_longer` to `check_eyemost_summed_longer`, all of them
-  unread. The new code gives the same losses and gradients for this version as the old one. The runs with a tenth of the pairs were set aside.
+  unread. In the config.yaml of these runs, the name of the fusion was changed to `eyemost_summed_ranking`, because `eyemost` now means the
+  corrected version. The new code gives the same losses and gradients for this version as the old one, and 3 of the 15 runs with 2400 steps
+  were trained with it. The runs with a tenth of the pairs were set aside. The 15 runs without the ranking loss stay, because the change does
+  not touch them.
 - `check_eyemost_longer` now trains the corrected version with 2400 steps. EyeMoSt+ therefore has four checks and IMDR has one. All of them
   are rows of a table without tests, and all are reported.
 - The label loss on the training images, median over the 15 runs with all pairs, now ends at 0.682 for DR and 0.353 for DME. Without the
