@@ -15,7 +15,7 @@ The LaTeX sources of the paper (class `elsarticle` of Elsevier) are in `paper/`.
 
 ## Results
 
-Test: 172 eyes of 92 patients with both images, five folds by patient, mean of three seeds, 95 % intervals from resampled patients. The kappa is quadratically weighted and compares three DR levels.
+Test: 172 eyes of 92 patients with both images (for DR, the 168 eyes of 90 patients that have a grade), five folds by patient, mean of three seeds, 95 % intervals from resampled patients. The kappa is quadratically weighted and compares three DR levels.
 
 | Paired training patients | DR, kappa | DR, kappa with fitted cuts | DME, AUROC |
 |---|---|---|---|
@@ -32,9 +32,9 @@ All paired training patients:
 | Fundus only | 0.724 [0.622, 0.808] | 0.856 [0.788, 0.917] |
 | OCT only | 0.661 [0.545, 0.758] | 0.982 [0.961, 0.995] |
 | One fixed weight per task | 0.751 [0.671, 0.818] | 0.977 [0.953, 0.992] |
-| Better modality of each task | 0.683 [0.577, 0.773] | 0.982 [0.961, 0.995] |
+| Modality chosen on the validation fold | 0.683 [0.577, 0.773] | 0.982 [0.961, 0.995] |
 | Concatenation | 0.776 [0.694, 0.846] | 0.973 [0.947, 0.991] |
-| Gated unit | 0.747 [0.649, 0.821] | 0.979 [0.956, 0.993] |
+| Gated multimodal unit | 0.747 [0.649, 0.821] | 0.979 [0.956, 0.993] |
 | Low-rank bilinear | 0.766 [0.687, 0.827] | 0.972 [0.945, 0.990] |
 | Cross-attention | 0.778 [0.699, 0.842] | 0.970 [0.943, 0.989] |
 | Multimodal transformer | 0.748 [0.662, 0.817] | 0.960 [0.928, 0.986] |
@@ -42,7 +42,7 @@ All paired training patients:
 | Product of experts | 0.764 [0.687, 0.830] | 0.979 [0.954, 0.995] |
 | Dempster's rule | 0.760 [0.677, 0.824] | 0.979 [0.955, 0.994] |
 | Concatenation, joint answer only | 0.765 [0.688, 0.829] | 0.978 [0.956, 0.993] |
-| Transformer, joint answer only | 0.765 [0.688, 0.829] | 0.960 [0.925, 0.986] |
+| Multimodal transformer, joint answer only | 0.765 [0.688, 0.829] | 0.960 [0.925, 0.986] |
 | Early fusion, end to end on the pairs | 0.719 [0.623, 0.796] | 0.962 [0.929, 0.986] |
 | Concatenation, end to end on the pairs | 0.736 [0.638, 0.806] | 0.943 [0.893, 0.980] |
 | EyeMoSt+, reimplemented | 0.766 [0.685, 0.831] | 0.978 [0.954, 0.995] |
@@ -85,7 +85,7 @@ The next command lists the steps of the study, and the one after it runs them:
 ..\.venv\Scripts\python.exe -I run.py experiments.reproduce
 ```
 
-The last of these commands runs the whole study: download (about 26 GB; the study needs about 50 GB of free disk space, with `.venv`), dataset audit, all encoders, all methods of the paper with 5 folds and 3 seeds, statistics, tables and figures. On a laptop with a GeForce RTX 4060 (8 GB), the trainings took about 11 hours in total. The command skips steps that are already finished, so it can be stopped and started again. `--start figures` repeats a step and everything after it. Finished runs of the grid always stay: delete `results/runs` first if the data, the encoders or the tokens have changed.
+The last of these commands runs the whole study: download (about 26 GB; the study needs about 60 GB of free disk space, with `.venv`), dataset audit, all encoders, all methods of the paper with 5 folds and 3 seeds, statistics, tables and figures. On a laptop with a GeForce RTX 4060 (8 GB), the trainings took about 16 hours in total. The command skips steps that are already finished, so it can be stopped and started again. `--start figures` repeats a step and everything after it. Finished runs of the grid always stay: delete `results/runs` first if the data, the encoders or the tokens have changed.
 
 Tests (two to four minutes, no download needed, they build a small synthetic study). Do not hide the GPU with `CUDA_VISIBLE_DEVICES=-1`: the NVIDIA driver of the test laptop then crashes at the end of a Python process.
 
@@ -109,8 +109,8 @@ powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 | Stage 3, one run | `training.train_multimodal --name test --set data.fold=1 train.paired_fraction=0.25` | `results/runs/test` |
 | Stage 3, all methods | `experiments.run_experiments --workers 3` (`--groups`, `--seeds`, `--list`) | `results/runs` |
 | Networks trained from the pixels of the paired eyes, with all and with fewer pairs | `experiments.run_experiments --groups endtoend` (one worker, needs the whole GPU) | `results/runs` |
-| Published fusion models (EyeMoSt+, IMDR, EDRL), rebuilt on the same encoders (`models/published.py`, settings and test plan in `docs/published_models.md`), and five checks: EyeMoSt+ with three times as many steps, with its ranking loss summed over a batch (two lengths) and without this loss, IMDR without its bound on the mutual information | `experiments.run_experiments --groups published published_check` | `results/runs` |
-| FOCUS, which also trains a small network from the pixels (`training/anchor.py`) | `experiments.run_experiments --groups focus --workers 2` (two workers fill 8 GB, so run nothing else on the GPU), after the steps `fundus_scratch`, `oct_scratch` and `views` of `experiments.reproduce` | `results/runs` |
+| Published fusion models (EyeMoSt+, IMDR, EDRL), rebuilt on the same encoders (`models/published.py`, settings and test plan in `docs/published_models.md`), and six checks: EyeMoSt+ with three times as many steps, with its ranking loss summed over a batch (two lengths) and without this loss, IMDR without its bound on the mutual information, EDRL without the Jensen-Shannon divergence that its released code switches off | `experiments.run_experiments --groups published published_check` | `results/runs` |
+| FOCUS, which also trains a network from the pixels (`training/anchor.py`) | `experiments.run_experiments --groups focus --workers 2` (two workers fill 8 GB, so run nothing else on the GPU), after the steps `fundus_scratch`, `oct_scratch` and `views` of `experiments.reproduce` | `results/runs` |
 | Evidence function and reliability, compared on held-out training images | `experiments.evidence_function` | `results/analysis/evidence_function.csv` |
 | Statistics | `experiments.analyse --workers 6` | `results/analysis` |
 | Counts and single eyes of the case study | `experiments.case_study` | `results/analysis/case_*.csv` |

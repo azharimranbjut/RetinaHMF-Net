@@ -25,17 +25,18 @@ from models import published as rebuilt
 from models.uncertainty_fusion import LOGIT_LIMIT, RULES
 from preprocessing.build_manifest import WITHOUT_PATIENT_NUMBERS
 from preprocessing.images import WIDE_FIELD_SHARE
+from training.anchor import ANCHOR
 from training.transforms import SEEN, UNSEEN
 from utils.config import config_from_args, resolve
 
 NAMES = {
     FULL: "RetinaHMF-Net", UNPAIRED_ONLY: "RetinaHMF-Net, no paired training eyes",
     "unimodal_fundus": "Fundus only", "unimodal_oct": "OCT only",
-    "fusion_best_single": "Better modality of each task", "fusion_fixed_weight": "One fixed weight per task",
-    "fusion_concat": "Concatenation", "fusion_gated": "Gated unit", "fusion_bilinear": "Low-rank bilinear",
+    "fusion_best_single": "Modality chosen on the validation fold", "fusion_fixed_weight": "One fixed weight per task",
+    "fusion_concat": "Concatenation", "fusion_gated": "Gated multimodal unit", "fusion_bilinear": "Low-rank bilinear",
     "fusion_cross_attention": "Cross-attention", "fusion_transformer": "Multimodal transformer",
     "fusion_average": "Probability average", "fusion_product": "Product of experts", "fusion_dempster": "Dempster's rule",
-    "fusion_concat_joint_only": "Concatenation, joint answer only", "fusion_transformer_joint_only": "Transformer, joint answer only",
+    "fusion_concat_joint_only": "Concatenation, joint answer only", "fusion_transformer_joint_only": "Multimodal transformer, joint answer only",
     "ablation_baseline": "Baseline: concatenation, pairs only", "ablation_hsl": "+ HSL", "ablation_hsl_pspl": "+ HSL + PSPL",
     "ablation_hsl_pspl_tcuf": "+ HSL + PSPL + TCUF", "ablation_no_hsl": "Without HSL (pairs only)",
     "ablation_no_pspl": "Without PSPL", "ablation_no_tcuf": "Without TCUF",
@@ -44,14 +45,14 @@ NAMES = {
     "mechanism_double_counting": "Shared evidence added twice", "mechanism_no_conflict": "No conflict discount",
     "mechanism_evidence_conflict": "Conflict scales the evidence", "mechanism_no_reliability": "No reliability",
     "mechanism_reliability_same_patients": "Reliability learned with the evidence",
-    "mechanism_no_synergy": "No synergy evidence", "mechanism_no_alignment": "No contrastive alignment",
+    "mechanism_no_synergy": "No synergistic evidence", "mechanism_no_alignment": "No contrastive alignment",
     "mechanism_no_distillation": "No distillation", "mechanism_confidence_weighted_distillation": "Confidence-weighted distillation",
     "balance_uncertainty": "Uncertainty weighting", "balance_gradnorm": "Gradient normalization", "balance_pcgrad": "Projection of conflicting gradients",
     "single_task_dr": "DR task only in stage 3", "single_task_dme": "DME task only in stage 3",
     "efficiency_pairs_only_100": "RetinaHMF-Net, pairs only", "efficiency_no_pairing_100": "RetinaHMF-Net, pairing hidden",
     "efficiency_primary_pairs_100": "Pairs of the primary population only",
     "efficiency_product_0": "Product of experts, no paired training eyes", "efficiency_concat_0": "Concatenation, no paired training eyes",
-    "efficiency_transformer_0": "Transformer, no paired training eyes",
+    "efficiency_transformer_0": "Multimodal transformer, no paired training eyes",
     "endtoend_early": "Early fusion, end to end on the pairs", "endtoend_concat": "Concatenation, end to end on the pairs",
     "field_whole": "RetinaHMF-Net, whole photographs", "field_whole_no_pairs": "No paired training eyes, whole photographs",
     "field_whole_concat": "Concatenation, whole photographs", "field_whole_fundus": "Fundus only, whole photographs",
@@ -71,7 +72,7 @@ CURVE_NAMES = {
     "retinahmf": "RetinaHMF-Net", "no_pairing": "RetinaHMF-Net, pairing hidden", "pairs_only": "RetinaHMF-Net, pairs only",
     "pairs_no_reliability": "RetinaHMF-Net, pairs only, no reliability",
     "product": "Product of experts", "concat": "Concatenation", "transformer": "Multimodal transformer",
-    "endtoend": "Concatenation, end to end on pairs only",
+    "endtoend": "Concatenation, end to end on the pairs",
 }
 POINTS = {f"efficiency_{c}_{round(100 * f)}": (c, round(100 * f)) for c in CURVES for f in FRACTIONS} | {full: (c, 100) for c, (_, full) in CURVES.items()}
 CHOICE_NAMES = {
@@ -103,7 +104,7 @@ INTERVAL = re.compile(r"([-+]?[\d.]+) (\[[^\]]*\])")
 MINUS, RANGE = re.compile(r"(?<![\w.)\]])-(?=\d)"), re.compile(r"(?<=\d)-(?=\d)")  # -0.5 and 1-3
 PAGE_ROWS, STACKED_ROWS, LAST_ROWS = 40, 15, 4  # longer tables run over several pages, and their last rows stay together; the second limit is for rows with their intervals below
 IN_TEXT = {"02_datasets"}  # this table stays in one piece, because the pages of the text are higher
-LONG_TEXT = 58  # characters from which on the text of a column wraps
+LONG_TEXT = 60  # characters from which on the text of a column wraps
 WIDE, LONG_NAME, LONG_CELL = 120, 13, 26  # a table of so many characters is crowded; a column name or a cell of so many takes two lines
 LABEL_NAMES = {  # label sets by the name that their dataset uses, in the order of the classes
     "dr": {"0": "0", "1": "1", "1|2|3": "1-3", "2": "2", "3": "3", "4": "4"},
@@ -118,7 +119,7 @@ COLUMNS = {
     "run": "Method", "b": "Compared with", "component": "Component", "dataset": "Dataset", "task": "Task", "modality": "Answer from", "patches": "Patches of", "label": "Label",
     "population": "Eyes or images", "images": "Images", "eyes": "Eyes", "n": "n", "cue": "Cue", "method": "Explanation", "test": "Test", "reference": "Reference",
     "error_rate": "Error rate", "mean_reliability": "Mean reliability", "mean_conflict": "Mean conflict", "fundus_only": "Private, fundus", "oct_only": "Private, OCT",
-    "shared": "Shared", "synergy": "Synergy", "outside": "Images outside the scope", "n_inside": "n inside", "n_outside": "n outside", "auroc": "AUROC",
+    "shared": "Shared", "synergy": "Synergistic", "outside": "Images outside the scope", "n_inside": "n inside", "n_outside": "n outside", "auroc": "AUROC",
     "sd": "SD over the seeds", "only_a": "Right: full model only", "only_b": "Right: other only", "auc_a": "AUROC, full model", "auc_b": "AUROC, other", "z": "z", "p": "p",
     "area": "Area under the curve", "parameters_m": "Parameters (M)", "gmacs": "Operations (GMACs)", "median_ms": "Median (ms)", "lowest_ms": "Fastest round (ms)", "highest_ms": "Slowest round (ms)",
     "nll_with": "NLL with the discount", "nll_without": "NLL without it", "patients": "Patients", "ill": "With disease", "referred": "Referred", "wrong": "Wrong",
@@ -264,11 +265,11 @@ def with_differences(r: Results, family: str, runs: list[str], nll: bool = False
         row = {"Method": r.name(n)}
         for t, label in TASKS.items():
             delta, p = r.difference(family, n, t)
-            row |= {f"{label} {METRIC_NAMES[PRIMARY[t]]}": r.cell(n, t, PRIMARY[t]), f"Full minus row ({label})": delta, f"p, Holm ({label})": p}
+            row |= {f"{label} {METRIC_NAMES[PRIMARY[t]]}": r.cell(n, t, PRIMARY[t]), f"RetinaHMF-Net minus row ({label})": delta, f"p, Holm ({label})": p}
             if joint:
                 row[f"p, joint ({label})"] = r.difference(family, n, t, p="p_joint")[1]
             if nll:
-                row[f"NLL gain of the full model ({label})"] = r.difference(family, n, t, metric="nll")[0]
+                row[f"NLL gain of RetinaHMF-Net ({label})"] = r.difference(family, n, t, metric="nll")[0]
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -280,8 +281,8 @@ def ablation_details(r: Results) -> pd.DataFrame:
         for n in filter(r.has, runs):
             row = {"Method": r.name(n)}
             for t, label in TASKS.items():
-                row |= {f"{label} Macro F1": r.cell(n, t, "macro_f1")} | ({f"Macro F1 gain of the full model ({label})": r.difference(family, n, t, metric="macro_f1")[0]} if t == "dr" else {})
-                row |= {f"{label} NLL": r.cell(n, t, "nll"), f"NLL gain of the full model ({label})": r.difference(family, n, t, metric="nll")[0]}
+                row |= {f"{label} Macro F1": r.cell(n, t, "macro_f1")} | ({f"Macro F1 gain of RetinaHMF-Net ({label})": r.difference(family, n, t, metric="macro_f1")[0]} if t == "dr" else {})
+                row |= {f"{label} NLL": r.cell(n, t, "nll"), f"NLL gain of RetinaHMF-Net ({label})": r.difference(family, n, t, metric="nll")[0]}
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -342,7 +343,7 @@ def fusion_note(cfg: dict, r: Results) -> str:
     t, exception = cfg["train"], ", except the two end-to-end networks," if any(r.has(n) for n in CONVENTIONAL) else ""
     return (f"All trained fusion methods{exception} share the encoders, the training patients, and the {t['steps']} steps of the joint training. RetinaHMF-Net keeps "
             f"{100 * t['reliability_share']:.0f}% of these patients for its reliability, which it learns in {t['reliability_steps']} further steps. The rows with "
-            "the better modality and with one fixed weight combine the two single-modality networks with weights from the validation fold")
+            "the chosen modality and with one fixed weight combine the two single-modality networks with weights from the validation fold")
 
 
 def eyes(r: Results, task: str, population: str = "primary") -> str:
@@ -391,13 +392,18 @@ def dataset_table(cfg: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def copied_parameters(cfg: dict) -> float:
+    """Millions of frozen parameters that the fusion network of FOCUS copies from its anchor."""
+    return sum(p.numel() for p in rebuilt.AnchorFusion(cfg["model"]["dim"], cfg["model"]).parameters()) / 1e6
+
+
 def configuration_table(cfg: dict) -> pd.DataFrame:
     """Size and measured cost of every stage; the run files hold the measurements."""
     results, rows = resolve(cfg["paths"]["results"]), []
     for path in sorted(results.parent.glob("stage1_*.json")):
         info = json.loads(path.read_text(encoding="utf-8"))
         rows.append({
-            "Component": f"Stage 1, {'OCT' if path.stem.startswith('stage1_oct') else 'fundus'}{', only for FOCUS' if path.stem.endswith('_scratch') else ''}", "Backbone": backbone_name(info["backbone"]),
+            "Component": f"Stage 1, {'OCT' if path.stem.startswith('stage1_oct') else 'fundus'}{', only for FOCUS' if path.stem.endswith('_scratch') else ''}", "Backbone or input": backbone_name(info["backbone"]),
             "Parameters (M)": f"{info.get('parameters_m', float('nan')):.2f}", "Training images": info["train_rows"], "Time (min)": f"{info['seconds'] / 60:.1f}",
         })
     for name in (FULL, "fusion_concat", "fusion_transformer", "unimodal_oct", *PUBLISHED):
@@ -405,8 +411,8 @@ def configuration_table(cfg: dict) -> pd.DataFrame:
         if runs:
             anchors = [x.get("anchor", {"seconds": 0.0, "vector_seconds": 0.0, "parameters": {"total_m": 0.0}}) for x in runs]  # the extra network of FOCUS
             rows.append({
-                "Component": f"Stage 3, {NAMES[name]}", "Backbone": "cached tokens" + (" and pixels" if "anchor" in runs[0] else ""),
-                "Parameters (M)": f"{runs[0]['parameters']['fusion_m'] + anchors[0]['parameters']['total_m']:.2f}", "Training images": "",
+                "Component": f"Stage 3, {NAMES[name]}", "Backbone or input": "stored tokens" + (" and pixels" if "anchor" in runs[0] else ""),
+                "Parameters (M)": f"{runs[0]['parameters']['fusion_m'] + anchors[0]['parameters']['total_m'] - ('anchor' in runs[0]) * copied_parameters(cfg):.2f}", "Training images": "",
                 "Time (min)": f"{np.mean([x['seconds'] + a['seconds'] + a['vector_seconds'] for x, a in zip(runs, anchors)]) / 60:.2f}",
             })
     return pd.DataFrame(rows)
@@ -485,7 +491,7 @@ def published_table(r: Results) -> pd.DataFrame:
             cells = {}
             for t, others in (("dr", ("macro_f1", "auroc")), ("dme", ("auprc",))):
                 main = r.row(run, t, PRIMARY[t])
-                cells |= {f"{TASKS[t]} {METRIC_NAMES[PRIMARY[t]]}": r.cell(run, t, PRIMARY[t]), f"SD of the seeds ({TASKS[t]})": "" if main is None else rounded(main["sd"], 3)}
+                cells |= {f"{TASKS[t]} {METRIC_NAMES[PRIMARY[t]]}": r.cell(run, t, PRIMARY[t]), f"SD of the {TASKS[t]} {METRIC_NAMES[PRIMARY[t]]}": "" if main is None else rounded(main["sd"], 3)}
                 cells |= {f"{TASKS[t]} {METRIC_NAMES[m]}": r.cell(run, t, m) for m in others}
             rows.append(({"Paired patients": share, "Method": r.name(run, NAMES[n])}, cells))
     return with_results(rows)
@@ -510,14 +516,14 @@ def published_settings() -> pd.DataFrame:
         ("EyeMoSt+", "Distributions", "one normal-inverse-gamma distribution for each reported class and image (three classes for DR, two for DME), each parameter from its own network with one hidden layer of 64 units, delta and alpha at most 20 and beta at least 0.2 (released code)"),
         ("EyeMoSt+", "Loss weights", f"cross-entropy scaled by the evidence {rebuilt.ETA_WEIGHT:g}, ranking of the confidences {rebuilt.RANKING:g} (mean over the eyes, whereas the released code adds up the eyes of a batch), both likelihoods 1, against {rebuilt.FUSED_CE:g} for the cross-entropy of the fused answer, which the label loss of this study replaces; the label loss scores the reported classes"),
         ("IMDR", "Class proxies", f"{rebuilt.IMDR_DIM} dimensions, {rebuilt.IMDR_POINTS} sampled points of each class, mean over the {rebuilt.IMDR_TOP} most similar ones (released code)"),
-        ("IMDR", "Loss weights", f"distillation 1 with temperature {rebuilt.IMDR_TAU:g} (paper); proxies {rebuilt.PROXY_WEIGHT / 2:g} for each image, KL divergence of the proxies {rebuilt.PROXY_KL:g} (released code); bound on the mutual information {rebuilt.MI_WEIGHT:g} (in the released code, this weight belongs to the loss that teaches its estimator), where an estimate below zero counts as zero (our choice)"),
+        ("IMDR", "Loss weights", f"distillation 1 with temperature {rebuilt.IMDR_TAU:g} (paper); proxies {rebuilt.PROXY_WEIGHT / 2:g} for each image, KL divergence of the proxies {rebuilt.PROXY_KL:g} (released code); bound on the mutual information {rebuilt.MI_WEIGHT:g} (in the released code, this weight belongs to the loss that teaches its estimator, which has the weight 1 here), where an estimate below zero counts as zero (our choice)"),
         ("IMDR", "Other values", "the fused sample and each image start with the same weight in the attention, and a network with two layers of 128 units predicts the feature of a missing image (our choices)"),
         ("EDRL", "Essence points", f"{rebuilt.EDRL_POINTS} sampled points of each class, mean over the {rebuilt.EDRL_TOP} most similar ones, half of the features common (released code)"),
-        ("EDRL", "Loss weights", f"matching {rebuilt.MATCHING:g}, KL divergence of the points {rebuilt.EDRL_KL:g}, cross-correlation {rebuilt.DECORRELATION:g} (off the diagonal {rebuilt.OFF_DIAGONAL:g}), discrepancy {rebuilt.DISTIL:g} (released code, the paper states no weights); Jensen-Shannon divergence {rebuilt.DISTIL:g} (our choice)"),
-        ("EyeMoSt+, IMDR, EDRL", "Scale of the own losses", f"the part of the label loss that the answers from both images receive, about one quarter, so that the published ratio to their cross-entropy is kept; for EyeMoSt+ divided by {rebuilt.FUSED_CE:g}, the published weight of this cross-entropy"),
+        ("EDRL", "Loss weights", f"matching {rebuilt.MATCHING:g}, KL divergence of the points {rebuilt.EDRL_KL:g}, cross-correlation {rebuilt.DECORRELATION:g} (off the diagonal {rebuilt.OFF_DIAGONAL:g}), discrepancy {rebuilt.DISTIL:g} (released code, the paper states no weights); Jensen-Shannon divergence {rebuilt.DISTIL * rebuilt.Edrl.js_weight:g} (our choice, the released code switches it off)"),
+        ("EyeMoSt+, IMDR, EDRL", "Scale of the specific losses", f"the part of the label loss that the answers from both images receive, about one quarter, so that the published ratio to their cross-entropy is kept; for EyeMoSt+ divided by {rebuilt.FUSED_CE:g}, the published weight of this cross-entropy"),
         ("FOCUS", "Loss weights", f"grounding {rebuilt.GROUND:g}, orthogonality {rebuilt.ORTHOGONAL:g}, alignment {rebuilt.ALIGN:g} (not stated in the paper)"),
         ("FOCUS", "Other values", f"mean token of an image as input, one hidden layer of 128 units in the mappers, the fusion, and the routing, temperature of the routing {rebuilt.ROUTING_TEMPERATURE:g} and of the grounding {rebuilt.GROUNDING_TEMPERATURE:g}, central moments up to order {rebuilt.MOMENTS}, {rebuilt.FOCUS_HEADS} attention heads, dropout {rebuilt.FOCUS_DROPOUT:g} (not stated in the paper)"),
-        ("FOCUS", "Synergy anchor", "two ResNet-18 with concatenated features, trained from random weights on the unpaired images of stage 1 (8,000 steps for photographs and 6,000 for OCT, 64 images each, learning rate 0.0005) and then jointly from the pixels on the same paired patients and all unpaired training images, with the steps and labels of stage 3 (architecture and training not stated in the paper)"),
+        ("FOCUS", "Synergy anchor", f"two ResNet-18 with concatenated features, trained from random weights on the unpaired images of stage 1 (8000 steps for photographs and 6000 for OCT, 64 images each, learning rate 0.0005) and then jointly from the pixels on the same paired patients and all unpaired training images, with the steps and labels of stage 3 and a learning rate of {ANCHOR['train.lr_encoder']:g} for the two ResNet-18 (architecture and training not stated in the paper)"),
     ]
     return pd.DataFrame(rows, columns=["Model", "Part", "Value"])
 
@@ -781,8 +787,8 @@ def main(cfg: dict) -> None:
     curve_encoders = f"All rows{' except the end-to-end network' if any(r.has(n) for n in (CURVES['endtoend'][1], *(b for _, b in FEW_PAIRS))) else ''} use the same encoders"
     calibration_note = "ECE, Brier score (summed over the classes), and NLL after the calibration, AURC and error AUROC before it. The last two columns show ECE and NLL before the calibration"
     if r.has("published_eyemost"):
-        calibration_note += ", where the probabilities of EyeMoSt+ are close to each other by construction, because its likelihoods pull the scores of the classes to 0 and 1"
-    all_patients = (f"Networks without a reliability, or with one that is learned with the evidence, learn from all training patients, the others keep "
+        calibration_note += ", where the probabilities of EyeMoSt+ are close to each other by construction, because it applies a softmax to locations that its likelihoods pull to 0 and 1"
+    all_patients = (f"Networks without a reliability, or with one that is learned with the evidence, learn from all training patients, whereas the others keep "
                     f"{100 * cfg['train']['reliability_share']:.0f}% of them for the reliability")
     not_calibrated = ". The network without paired training eyes has no temperature, and its DME threshold is 0.5" if r.has(UNPAIRED_ONLY) else ""
     no_temperature = ". The networks without paired training eyes have no temperature" if r.has(UNPAIRED_ONLY) else ""
@@ -794,13 +800,13 @@ def main(cfg: dict) -> None:
     same_task = "The rows for DR and DME count only the referral for the same task"
     classes = "OCT2017 is scored in four classes (normal, DME, CNV, drusen) and MMRDR in three (no DME, DME that spares the center, DME that involves it)"
     tables = {
-        "02_datasets": (f"Records of every class in the datasets after the audit. Stage 1 counts its training and its validation images, and stage 3 uses at most {cfg['tokens']['max_unpaired']} images of each dataset. DR grades run from 0 (no DR) to 4 (PDR), 1-3 is NPDR without a grade, and n/a means that no patient numbers are published. The eyes of OCT-AND-EYE-FUNDUS are used by cross-validation, and DeepDRiD, OCTDL, and Duke are external tests", dataset_table(cfg)),
+        "02_datasets": (f"Records of every class in the datasets after the audit. Stage 1 counts its training and its validation images, and stage 3 uses at most {cfg['tokens']['max_unpaired']} of the listed images of each dataset. DR grades run from 0 (no DR) to 4 (PDR), 1-3 is NPDR without a grade, and n/a means that no patient numbers are published. The eyes of OCT-AND-EYE-FUNDUS are used by cross-validation, and DeepDRiD, OCTDL, and Duke are external tests", dataset_table(cfg)),
         "03_configuration": ("Size and training time of the components (wall-clock time on the laptop, with several runs of stage 3 at the same time)", configuration_table(cfg)),
         "03c_settings": ("Settings of RetinaHMF-Net", settings_table(cfg)),
-        "03e_published": ("Settings of the reimplemented published models. Everything else, such as the encoders, the training images, the optimizer, the number of steps, and the calibration, is the same as for the other fusion methods. Except for the classes of EyeMoSt+, this also holds for the label loss", published_settings() if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
-        "03b_complexity": ("Operations and GPU latency for one eye and one fused answer. The column Images counts the photograph and the B-scans, so that 2 stands for a photograph with one B-scan and 17 for a photograph with 16 B-scans. The parameters are all that a method trains after the encoders. Those of IMDR include its student and its estimators of the mutual information, which the answer from both images does not need. FOCUS also needs the two encoders of its anchor. The clock of the GPU changes with its load, so that every time was measured in five rounds, and the time of a round is the median of 100 calls. The table gives the median over the rounds and the fastest and slowest round", readable(read("analysis/complexity.csv"))),
+        "03e_published": ("Settings of the reimplemented published models. Apart from the anchor of FOCUS, everything else, such as the encoders, the training images, the optimizer, the number of steps, and the calibration, is the same as for the other fusion methods. Except for the classes of EyeMoSt+, this also holds for the label loss", published_settings() if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
+        "03b_complexity": (f"Operations and GPU latency for one eye and one fused answer. The column Images counts the photograph and the B-scans, so that 2 stands for a photograph with one B-scan and 17 for a photograph with 16 B-scans. The parameters are all that a method trains after the encoders. Those of IMDR include its student and its estimators of the mutual information, which the answer from both images does not need. Those of FOCUS include {copied_parameters(cfg):.2f} million frozen ones that it copies from its anchor, and it also needs the two encoders of the anchor. The clock of the GPU changes with its load, so every latency was measured in five rounds, and the time of a round is the median of 100 calls. The table gives the median over the rounds and the fastest and slowest round", readable(read("analysis/complexity.csv"))),
         "03d_encoders": (f"Encoders of stage 1 on test sets with one modality, one trained model per row. The Duke volumes are left out, because stage 1 reads single B-scans. {classes}", encoder_table(cfg, read("analysis/encoders.csv"))),
-        "04_all_methods": (f"All methods on the primary eyes, which have both images ({eyes(r, 'dr')}for DR, {eyes(r, 'dme')}for DME): means over {repeats} seeds with the 95% confidence interval of a bootstrap over the patients below. {fusion_note(cfg, r)}{'. FOCUS also trains a small network of its own from the pixels' if r.has('published_focus') else ''}. The single-modality rows see one type of image{not_calibrated}", both_tasks(r, [*SOURCES, *WEIGHTS, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, FULL, UNPAIRED_ONLY])),
+        "04_all_methods": (f"All methods on the primary eyes, which have both images ({eyes(r, 'dr')}for DR, {eyes(r, 'dme')}for DME): means over {repeats} seeds, with the 95% confidence interval in the second line (bootstrap over the patients). {fusion_note(cfg, r)}{'. FOCUS also trains a network of its own from the pixels' if r.has('published_focus') else ''}. The single-modality rows see one type of image{not_calibrated}", both_tasks(r, [*SOURCES, *WEIGHTS, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, FULL, UNPAIRED_ONLY])),
         "04_dr_paired": (f"DR grading (no DR, NPDR, PDR) on the {eyes(r, 'dr')}primary eyes with a DR grade", performance(r, heads, "dr", ["qwk", "auroc", "macro_f1", "balanced_accuracy", "accuracy"])),
         "05_dme_paired": (f"DME detection on the {eyes(r, 'dme')}primary eyes{not_calibrated}", performance(r, heads, "dme", ["auroc", "auprc", "sensitivity", "specificity", "macro_f1"])),
         "05b_dme_diabetic": (f"DME detection among the {eyes(r, 'dme', 'diabetic')}primary eyes with DR{not_calibrated}", performance(r, heads, "dme", ["auroc", "auprc", "sensitivity", "specificity"], "diabetic")),
@@ -812,18 +818,18 @@ def main(cfg: dict) -> None:
         "05c_all_eyes_dr": (f"DR grading on all {eyes(r, 'dr', 'all')}paired eyes with a DR grade, where the acquisition shortcut and the larger share of eyes without DR can raise the values", performance(r, heads, "dr", ["qwk", "auroc", "macro_f1"], "all")),
         "05d_all_eyes_dme": (f"DME detection on all {eyes(r, 'dme', 'all')}paired eyes. The acquisition shortcut can raise the AUROC, whereas the smaller share of eyes with DME can lower the AUPRC", performance(r, heads, "dme", ["auroc", "auprc"], "all")),
         "06_fusion": (f"Fusion methods on {primary}; {gain_note}. {fusion_note(cfg, r)}", with_differences(r, "fusion", [FULL, *WEIGHTS, *GROUPS["fusion"], *CONVENTIONAL], nll=True)),
-        "06b_published": (f"Published models on {primary}, reimplemented on the encoders of this study, next to RetinaHMF-Net and plain concatenation. All of them learn from the same patients, either all paired training patients or a tenth of them. The patients of a tenth change with the seed and the fold but are the same for every method, and RetinaHMF-Net keeps a quarter of its patients for its reliability. The standard deviation (SD) over {repeats} seeds includes this choice. The six checks belong to no family of tests: EyeMoSt+ with {3 * cfg['train']['steps']} instead of {cfg['train']['steps']} steps (longer), with a ranking loss that is summed over a batch as in the released code (with both numbers of steps), and without this loss, IMDR without its bound on the mutual information, and EDRL without the Jensen-Shannon divergence between its answers, which its released code switches off. Another table shows how longer training changes other methods", published_table(r)),
+        "06b_published": (f"Published models on {primary}, reimplemented on the encoders of this study, next to RetinaHMF-Net and plain concatenation. All of them learn from the same patients, either all paired training patients or a tenth of them. The patients of a tenth change with the seed and the fold but are the same for every method, and RetinaHMF-Net keeps a quarter of its patients for its reliability. The standard deviation (SD) over {repeats} seeds includes this choice. The six checks belong to no family of tests: EyeMoSt+ with {3 * cfg['train']['steps']} instead of {cfg['train']['steps']} steps (longer), with a ranking loss that is summed over a batch as in the released code (with both numbers of steps), and without this loss, IMDR without its bound on the mutual information, and EDRL without the Jensen-Shannon divergence between its answers, which its released code switches off", published_table(r)),
         "06c_published_differences": (f"RetinaHMF-Net against the reimplemented published models on {primary}; {gain_note}. These comparisons were added when the results of all other methods were known. The tests were fixed before any test result of the published models was read, and the settings of each model before its own results were read. The joint p-values come from a Holm correction of these four comparisons together with the {len([*WEIGHTS, *GROUPS['fusion'], *CONVENTIONAL])} comparisons with other fusion methods, which was planned as a check. The prior of the calibration costs EyeMoSt+ a little in the NLL", with_differences(r, "published models", [FULL, *PUBLISHED], nll=True, joint=True) if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
         "06d_published_tests": (f"Further comparisons with the reimplemented published models (positive: the first method is better): RetinaHMF-Net with a tenth of the paired patients, plain concatenation, the better image of each task, and missing or degraded images. {primary_tests}", published_tests_table(r)),
-        "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, full model minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
+        "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, RetinaHMF-Net minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
         "07b_mechanisms": (f"Single design decisions on {primary}. {all_patients}. {conflict_note}", with_differences(r, "mechanism", [FULL, *GROUPS["mechanism"]])),
         "07d_evidence_function": ("Evidence function, length of the training, and a reliability that is learned with the evidence instead of afterward on patients of its own, compared on unpaired training images that were held out, by patient where patient numbers are published: mean and range of three repetitions", evidence_function_table(read("analysis/evidence_function.csv"))),
-        "07e_ablation_nll": (f"Macro F1-score and NLL of the variants in the ablation study on {primary}. A positive gain means that the full model is better, with a higher macro F1-score or a lower NLL", ablation_details(r)),
+        "07e_ablation_nll": (f"Macro F1-score and NLL of the variants in the ablation study on {primary}. A positive gain means that RetinaHMF-Net is better, with a higher macro F1-score or a lower NLL", ablation_details(r)),
         "07c_balancing": (f"Task balancing and single-task models on {primary}. {same_encoders}", with_differences(r, "balancing", [FULL, *GROUPS["balancing"]])),
         "08_robustness_dr": ("DR grading (QWK) with missing or degraded images. Without paired training eyes, OCT alone holds no evidence for DR, so that every eye receives the same answer and the QWK is 0. An empty cell means that the model has no input", robustness_table(r, "dr")),
         "08b_robustness_dme": ("DME detection (AUROC) with missing or degraded images. An empty cell means that the model has no input", robustness_table(r, "dme")),
         "08c_robustness_tests": ("Differences in the primary metrics with missing or degraded images, tested after the values were known. Holm's correction acts inside the comparisons of RetinaHMF-Net with other fusion methods in one situation, inside the four rows on networks with and without the training on answers from single images, and inside the last four rows, which separate the distillation from the labels of these answers", situation_table(r)),
-        "09_external": (f"Test sets with one modality, mean over the models of all folds and seeds with the 95% confidence interval below. {sets['test']} share their dataset with training images, {sets['external']} do not. {classes}", external_table(cfg, r)),
+        "09_external": (f"Test sets with one modality, mean over the models of all folds and seeds with the 95% confidence interval below. {sets['test']} share their dataset with training images, unlike {sets['external']}. {classes}", external_table(cfg, r)),
         "10_calibration_dr": (f"Calibration and selective prediction, DR. {calibration_note}{no_temperature}", calibration_table(r, "dr")),
         "10b_calibration_dme": (f"Calibration and selective prediction, DME. {calibration_note}. An error is a wrong most likely class, not a wrong decision at the DME threshold{no_temperature}", calibration_table(r, "dme")),
         "11_efficiency": (f"Performance against the share of paired training patients, before the calibration. {curve_encoders}{patients_behind(cfg)}{r.short(ON_THE_CURVES)}", efficiency_table(r)),
@@ -831,7 +837,7 @@ def main(cfg: dict) -> None:
         "11c_level_cuts_tests": ("Training without paired eyes if the DR level comes from the fitted cuts (exploratory; positive: the first method is better)", pd.concat([contrasts(r, f) for f in DR_ONLY])),
         "11d_fewer_pairs": (f"RetinaHMF-Net against other fusion methods that learn from the same share of the paired patients (positive: RetinaHMF-Net is better; {gain_note}), tested after the values were known. {primary_tests}{unfinished(FEWER_PAIRS)}", fewer_pairs_table(r)),
         "11e_gain_of_pairs": (f"Each fusion method with a share of the paired patients against its own training without paired eyes (positive: the pairs help; {gain_note}), tested after the values were known. {primary_tests}{no_temperature}{unfinished(GAIN_OF_PAIRS)}", gain_table(r)),
-        "12_rules": ("Fusion rules on the same network, which was trained with the proposed rule. The first six alternatives combine the complete evidence of each modality, without synergy evidence and conflict discount. " + conflict_note, rule_table(r, FULL, "fusion rule, same weights")),
+        "12_rules": ("Fusion rules on the same network, which was trained with the proposed rule. The first six alternatives combine the complete evidence of each modality, without synergistic evidence and conflict discount. " + conflict_note, rule_table(r, FULL, "fusion rule, same weights")),
         "12b_rules_no_pairs": ("Fusion rules for DME on the network that was trained without paired eyes. Its DR answer is that of the photograph under every rule, and the first six alternatives have no conflict discount. " + conflict_note + ". A positive NLL gain means a lower NLL", rule_table(r, UNPAIRED_ONLY, "fusion rule, no paired eyes", ("dme",))),
         "13_unpaired_vs_paired": ("Training without paired eyes against other training data (positive: the first method is better, also for the NLL). Only the second methods have a temperature and a DME threshold from the validation fold, which matters for the DME macro F1 and for the NLL. The rows on the uncalibrated NLL show the difference before any temperature", pd.concat([contrasts(r, f) for f in ("unpaired against paired training", "before the calibration")])),
         "13c_unpaired_one_image": ("Both images against one image of the same eye for DME, in the network trained without paired eyes (positive: both images are better, also for the NLL)", contrasts(r, "one image, no paired eyes")),
@@ -848,7 +854,7 @@ def main(cfg: dict) -> None:
         "18_field_match": ("Central part of the wide-field photographs at the scale of the training photographs against the whole photographs, on all primary eyes (difference: central minus whole; " + gain_note + " with the central part)", twin_table(r, "field match", FIELD_PAIRS, ("central", "whole"), usual=0)),
         "19_choices": ("Main results under other decisions of the analysis, without intervals. The last column takes the DR level from two cuts that are fitted on the validation eyes and DME from a threshold of 0.5 on the probabilities before the calibration. An empty cell means that a decision does not concern the metric", choices_table(read("analysis/choices.csv"))),
         "20_training_length": (f"Longer joint training, {3 * cfg['train']['steps']} instead of {cfg['train']['steps']} steps, on the primary eyes (difference: longer minus usual; {gain_note} after the longer training)", twin_table(r, "training length", LENGTH_PAIRS, ("longer", "usual"), usual=1)),
-        "20b_longer_without_pairs": (f"Training without paired eyes with {3 * cfg['train']['steps']} steps against the full model with as many and with {cfg['train']['steps']} steps (positive: the first method is better, also for the NLL), tested after the values were known. The last rows compare what the longer training adds without and with paired training eyes, which is also by how much it makes the loss without these eyes smaller", pd.concat([contrasts(r, f) for f in ("longer training without pairs", "gain by longer training")])),
+        "20b_longer_without_pairs": (f"Training without paired eyes with {3 * cfg['train']['steps']} steps against the full model with as many and with {cfg['train']['steps']} steps (positive: the first method is better, also for the NLL), tested after the values were known. The last rows compare what the longer training adds without and with paired training eyes, and the difference is also the amount by which the longer training reduces the loss that results from training without paired eyes", pd.concat([contrasts(r, f) for f in ("longer training without pairs", "gain by longer training")])),
         "21_referral": (f"Case study: eyes that are referred, wrong, or both, as means over the seeds. An eye needs a reader if at least one of its two answers is referred, and the reader then checks both. {same_task}", readable(read("analysis/case_counts.csv"), digits=1)),
         "21b_referral_differences": (f"Case study: number of eyes under RetinaHMF-Net minus number of eyes under another network, with the 95% confidence interval of a bootstrap over the patients. {same_task}. These differences were added after the counts were known", referral_differences(read("analysis/case_differences.csv"))),
         "17_shortcuts": ("Diagnosis predicted from acquisition marks alone, and the kind of camera of healthy primary eyes predicted from the background or the tones of the images (AUROC with 95% interval from 200 bootstrap replicates of the patients). Random forests with 100 trees are tested in five-fold cross-validation by patient on at most 1000 random images of each dataset, and only the kind of camera, which has two values, ranks the eyes without a forest. The background of a photograph is described by the mean brightness and the share of bright pixels outside of 97% of the radius and by the share of dark pixels inside, that of a B-scan by the mean and the standard deviation of the upper and the lower 7% of its rows, the share of black pixels in the upper ones, and the 5th percentile of all gray values, and the tones by the mean and the standard deviation of every color channel", readable(read("audit/shortcuts.csv"), digits=2)),

@@ -3,7 +3,7 @@
 RetinaHMF-Net is compared with four published models that were rebuilt in `models/published.py`: EyeMoSt+, IMDR, EDRL and FOCUS.
 They were added on 2026-12-24, when the results of all other methods were known. The two parts below were written before any test
 result of the four models was read. A first trial of FOCUS, which scored only the validation eyes of three folds, was made earlier
-on the same day to see whether a rebuild is feasible.
+on the same day to see whether a rebuild is feasible. These eyes are test eyes in other folds.
 
 ## Settings (written 2026-12-24, before any test result of these models existed)
 
@@ -274,7 +274,7 @@ results were read for the first time at 22:16, after commit 79f3818. All 1,260 e
 After the reading, only the presentation changed: the table of the main comparison also shows the joint p-values. No run was repeated or left
 out.
 
-### Seventh amendment, 2026-12-24, 23:10: one more check, planned after the results were known
+### Seventh amendment, 2026-12-24, 23:03: one more check, planned after the results were known
 
 An independent reader of the finished text pointed out that EDRL is the only model that RetinaHMF-Net exceeds significantly, and that our
 version of it departs from the released code. The paper of EDRL brings the answers of its two branches together with a Jensen-Shannon
@@ -287,3 +287,10 @@ Our version follows the paper with the weight 1.
   than that of this version.
 - The values of all checks are also computed for missing and degraded images. The rule holds there as well, for every model with a check.
 - This check can only take away an advantage of RetinaHMF-Net. No other run, test or p-value changes.
+
+### Note, 2026-12-24, 23:14: reading of the last check
+
+The 15 runs started at 23:03, after commit a40ea33, and ended at 23:12. Their scores were read for the first time at 23:14. Without the
+divergence, EDRL hardly changes, and its AUROC for DME stays below that of RetinaHMF-Net with both images and without OCT. The advantage
+of RetinaHMF-Net over IMDR for DME with the new types of degradation does not pass the rule, because IMDR without its bound is not below
+RetinaHMF-Net there, so the paper no longer counts it.

@@ -253,7 +253,7 @@ def forest(r: Results, groups: list[tuple[str, str, list[str]]]) -> plt.Figure |
         ax.axvline(0.0, **DASHED)
         ax.margins(x=0.08)  # keeps the outer tick labels of the two panels apart
         ax.xaxis.set_major_locator(MaxNLocator(5))
-        ax.set(title=f"({'ab'[task == 'dme']}) {label}", xlabel=f"Difference in {METRIC_NAMES[PRIMARY[task]]}, full model minus row")
+        ax.set(title=f"({'ab'[task == 'dme']}) {label}", xlabel=f"Difference in {METRIC_NAMES[PRIMARY[task]]}")
         ax.grid(axis="y", visible=False)
     axes[0].set_yticks([y for y, _ in heads] + places, [t for _, t in heads] + [NAMES[n] for _, _, n in rows])
     for text in axes[0].get_yticklabels()[: len(heads)]:

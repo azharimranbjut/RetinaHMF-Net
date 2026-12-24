@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from experiments import make_diagrams, make_paper, run_experiments
-from experiments.make_tables import latex
+from experiments.make_tables import LONG_TEXT, latex
 from losses.label_space import SPACES
 
 MAIN = r"""\documentclass{elsarticle}
@@ -130,7 +130,7 @@ def test_checker_finds_each_kind_of_mistake(paper, old, new, message):
 
 
 def test_long_columns_wrap_and_special_characters_are_escaped():
-    text = latex(pd.DataFrame({"a_b": ["x < 1 & 5%"], "long": ["w" * 60]}), "C", "l")
+    text = latex(pd.DataFrame({"a_b": ["x < 1 & 5%"], "long": ["w" * (LONG_TEXT + 1)]}), "C", "l")
     assert r"\begin{tabular}{lL{0.60\textwidth}}" in text and r"a\_b" in text and r"x $<$ 1 \& 5\%" in text
 
 

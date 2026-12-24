@@ -436,7 +436,7 @@ def test_every_table_is_written(cfg):
     assert len(efficiency) == 2 * len(CURVES) and efficiency["0% pairs"].isna().sum() == 2 * len(WITHOUT_ZERO)
     cuts = pd.read_csv(folder / "11b_level_cuts.csv")
     assert len(cuts) == 2 * len(CURVES) and (cuts[cuts["DR level"] == "Most probable"]["100% pairs"].to_numpy() == efficiency[efficiency["Metric"] == "DR QWK"]["100% pairs"].to_numpy()).all()
-    assert pd.read_csv(folder / "11c_level_cuts_tests.csv")["First"].unique().tolist() == [f"{n}, no paired training eyes, fitted cuts" for n in ("RetinaHMF-Net", "Product of experts", "Concatenation", "Transformer")]
+    assert pd.read_csv(folder / "11c_level_cuts_tests.csv")["First"].unique().tolist() == [f"{n}, no paired training eyes, fitted cuts" for n in ("RetinaHMF-Net", "Product of experts", "Concatenation", "Multimodal transformer")]
     assert len(pd.read_csv(folder / "12_rules.csv")) == 1 + len(RULES)
     assert not [c for c in pd.read_csv(folder / "12b_rules_no_pairs.csv").columns if "DR" in c]
     calibration = pd.read_csv(folder / "10b_calibration_dme.csv", dtype=str)
@@ -478,7 +478,7 @@ def test_every_table_is_written(cfg):
     assert "nan" not in text.lower().replace("finance", "") and r"\begin{tabular}" in (folder / "06_fusion.tex").read_text(encoding="utf-8")
     assert not {n for group in GROUPS.values() for n in group if not n.startswith("efficiency_") and not n.endswith("_10")} - set(make_tables.NAMES)
     assert set(RULES) == set(make_tables.RULE_NAMES)
-    assert max(map(len, [*make_tables.NAMES.values(), *make_tables.CURVE_NAMES.values()])) < 45  # a longer name makes the whole table small
+    assert max(map(len, [*make_tables.NAMES.values(), *make_tables.CURVE_NAMES.values()])) < 48  # a longer name makes the whole table small
 
 
 def test_dataset_table_counts_every_class_once(tmp_path):
