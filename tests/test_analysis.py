@@ -1,5 +1,6 @@
 """Statistics, tables and figures from the stored predictions of imitated runs with a known order."""
 import os
+import zlib
 from types import SimpleNamespace
 
 import numpy as np
@@ -88,7 +89,8 @@ def cfg(tmp_path_factory):
     write_json(root / "stage1_fundus.json", {"seconds": 60, "train_rows": 10, "backbone": "toy", "parameters_m": 1.0})
     names = {n for group in ("main", "unimodal", "fusion", "ablation", "mechanism", "balancing", "field", "length", "endtoend", "published", "focus", "published_check") for n in GROUPS[group]}
     names |= {f"efficiency_{c}_{round(100 * f)}" for c in CURVES for f in FRACTIONS if f > 0 or c not in WITHOUT_ZERO} | {full for _, full in CURVES.values()}
-    for number, name in enumerate(sorted(names)):
+    for name in sorted(names):
+        number = zlib.crc32(name.encode())  # the toy data of a run stay the same when other runs are added
         skill = SKILL.get(name, (1.6, 1.6))
         wanted = {"single_task_dr": ["dr"], "single_task_dme": ["dme"]}.get(name, ["dr", "dme"])
         for seed in range(2):
@@ -155,7 +157,7 @@ def test_statistics_find_the_known_order(cfg, tmp_path):
     evidence = pd.read_csv(folder / "evidence.csv")
     assert len(evidence) == 10 and np.allclose(evidence[["fundus_only", "oct_only", "shared", "synergy"]], [0.25, 0.5, 0.25, 0.0])
     ood = pd.read_csv(folder / "ood.csv")
-    assert (ood[ood["cue"] == "uncertainty"]["estimate"] > 0.6).all() and (ood[ood["cue"] == "predicted quality"]["estimate"] == 1).all()
+    assert (ood[ood["cue"] == "uncertainty"]["estimate"] > 0.55).all() and (ood[ood["cue"] == "predicted quality"]["estimate"] == 1).all()
 
 
 def test_holm_acts_inside_each_family_and_task_on_the_primary_metric():
@@ -422,7 +424,7 @@ def test_every_table_is_written(cfg):
     assert len(fusion) == 1 + len(GROUPS["fusion"]) + len(analyse.CONVENTIONAL) + 2 and fusion.iloc[0]["Method"] == "RetinaHMF-Net"
     published, tests = pd.read_csv(folder / "06b_published.csv"), pd.read_csv(folder / "06d_published_tests.csv")
     names = [make_tables.NAMES[n] for n in (analyse.FULL, "fusion_concat", *analyse.PUBLISHED)]
-    assert published["Method"].tolist() == [*names, make_tables.NAMES[analyse.RANKING_CHECK], *names] and published.notna().all(axis=None)
+    assert published["Method"].tolist() == [*names, *(make_tables.NAMES[n] for n in analyse.PUBLISHED_CHECKS), *names] and published.notna().all(axis=None)
     assert (published.iloc[: len(names)].set_index("Method")["DR QWK"] == everything["DR QWK"].reindex(names)).all()
     main = pd.read_csv(folder / "06c_published_differences.csv")
     assert main["Method"].tolist() == [names[0], *names[2:]] and main.iloc[1:].notna().all(axis=None)

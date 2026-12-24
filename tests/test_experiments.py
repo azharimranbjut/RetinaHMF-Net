@@ -42,12 +42,12 @@ def test_comparison_methods_get_the_same_labels():
         assert set(overrides) - network == ({"train.subset_training"} if name.endswith("joint_only") else set()), name
     for name, overrides in (GROUPS["published"] | GROUPS["focus"] | GROUPS["published_check"]).items():
         classes = {"train.partitions"} if "eyemost" in name else set()  # its label loss scores the only classes that the model has
-        assert set(overrides) - network == classes | ({"train.paired_fraction"} if name.endswith("_10") else set()), name
+        assert set(overrides) - network == classes | ({"train.paired_fraction"} if name.endswith("_10") else {"train.steps"} if name.endswith("_longer") else set()), name
 
 
 def test_a_longer_training_changes_nothing_else():
     cfg, every = load_config(), {name: overrides for group in GROUPS.values() for name, overrides in group.items()}
-    for longer, usual in LENGTH_PAIRS.items():
+    for longer, usual in (LENGTH_PAIRS | {"check_eyemost_longer": "published_eyemost", "check_eyemost_summed_longer": "check_eyemost_summed"}).items():
         a, b = (apply_overrides(cfg, every[n]) for n in (longer, usual))
         assert a["train"].pop("steps") == 3 * b["train"].pop("steps"), longer
         a["train"].pop("save_checkpoint"), b["train"].pop("save_checkpoint"), a.pop("evaluation"), b.pop("evaluation")  # what is tested and kept may differ

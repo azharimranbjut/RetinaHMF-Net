@@ -54,11 +54,11 @@ ORDINAL_ONLY, BINARY_ONLY = {"qwk"}, {"sensitivity", "specificity"}
 DECISION_METRICS = ("accuracy", "balanced_accuracy", "macro_f1", "qwk")  # all others do not change with the cuts
 EXTERNAL_METRICS = ("qwk", "auroc", "balanced_accuracy", "macro_f1", "ece")
 PUBLISHED = tuple(n for group in ("published", "focus") for n in GROUPS[group] if not n.endswith("_10"))  # models/published.py
-RANKING_CHECK = "check_eyemost_no_ranking"  # shows what the largest loss of EyeMoSt+ does; described in a table, never tested
+PUBLISHED_CHECKS = tuple(GROUPS["published_check"])  # other versions of two published models; rows of a table, never tested
 ROBUSTNESS = (FULL, UNPAIRED_ONLY, "ablation_hsl_pspl_tcuf", "mechanism_no_distillation", "fusion_concat", "fusion_concat_joint_only", "fusion_transformer",
               "fusion_product", "fusion_fixed_weight", *PUBLISHED, *SOURCES)
 FEW_PUBLISHED = ("efficiency_retinahmf_10", "efficiency_concat_10", *(f"{n}_10" for n in PUBLISHED))  # with a tenth of the paired patients
-CHOICES = (FULL, UNPAIRED_ONLY, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, *WEIGHTS, *SOURCES, *FEW_PUBLISHED)
+CHOICES = (FULL, UNPAIRED_ONLY, *GROUPS["fusion"], *PUBLISHED, *CONVENTIONAL, *WEIGHTS, *SOURCES, *FEW_PUBLISHED, *PUBLISHED_CHECKS)
 # Without paired eyes no OCT image has a DR grade, so that the DR answer is that of the photograph whatever the fusion does.
 DME_ONLY = ("fusion rule, no paired eyes", "one image, no paired eyes")
 LEVEL_CUTS, UNCALIBRATED, GAIN = "level_cuts", "uncalibrated", "gain"
@@ -91,9 +91,9 @@ OTHER_FUSIONS = ("product", "concat", "transformer")  # with a curve of their ow
 FEWER_PAIRS = [(f"efficiency_retinahmf_{s}", f"efficiency_{c}_{s}") for s in (0, 10, 25, 50) for c in OTHER_FUSIONS]
 GAIN_OF_PAIRS = [(CURVES[c][1] if s == 100 else f"efficiency_{c}_{s}", f"efficiency_{c}_0") for c in ("retinahmf", *OTHER_FUSIONS) for s in (10, 25, 50, 100)]
 LONGER_NO_PAIRS = [("length_no_pairs", "length_retinahmf"), ("length_no_pairs", FULL)]
-# The published models came last, when all other results were known. Their settings and these families were fixed
-# before any test result of theirs was read (docs/published_models.md). The first family is the main one, the others
-# are exploratory. They are families of their own, so that no earlier p-value changes.
+# The published models came last, when all other results were known. These families were fixed before any of their test
+# results was read, and so were the settings of each model before its own results (docs/published_models.md). The first
+# family is the main one, the others are exploratory. They are families of their own, so that no earlier p-value changes.
 PUBLISHED_PAIRS = [("published models", "complete", FULL, n) for n in PUBLISHED]
 PUBLISHED_PAIRS += [("published models, few pairs", "complete", "efficiency_retinahmf_10", f"{n}_10") for n in PUBLISHED]
 PUBLISHED_PAIRS += [("published models against concatenation", "complete", "fusion_concat", n) for n in PUBLISHED]

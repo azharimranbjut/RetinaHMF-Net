@@ -10,16 +10,20 @@ code. No code was copied. Every model keeps the frozen encoders, the adapters, t
 the label losses, the number of steps and the calibration of all other methods, so that only the
 network after the adapters and its own losses differ. The label loss of the study replaces the
 cross-entropy of the paper. The own losses keep the weights of the paper or, where it states none, of
-its code. Two choices are made here: the Jensen-Shannon divergence of EDRL, which its code switches
-off, has the weight 1, and the three weights of FOCUS, which has no code and does not state them, are 0.1.
+its code. Three choices are made here: the Jensen-Shannon divergence of EDRL, which its code switches
+off, has the weight 1; the bound on the mutual information of IMDR, whose weight the paper leaves open
+and which its code never uses, has the weight 0.001; and the three weights of FOCUS, which has no code
+and does not state them, are 0.1.
 
 Changes that this study needs, the same for every model:
-  * A label is the set of classes that it allows. A class prototype is compared with the most
-    similar allowed class, and a missing label adds no term. The regression of EyeMoSt+ needs the
-    value of every class, so this model has only the reported classes, which every label settles.
+  * A label is the set of classes that it allows. Among these, the class whose prototype is most
+    similar to the tokens counts as the right one, and a missing label adds no term. The regression
+    of EyeMoSt+ needs the value of every class, so this model has only the reported classes, which
+    every label settles, and its label loss scores these.
   * The label loss scores the answers from each image alone and the unpaired eyes too, so the answers
     from both images take only a part of it. The own losses of EyeMoSt+, IMDR and EDRL are scaled by
     this part (``pair_share``) and so keep their published weight against the cross-entropy of these answers.
+    Only the loss that teaches the estimators of the mutual information of IMDR is not scaled, as it reaches no other parameter.
   * No label enters a forward pass whose answer is scored. The prototype that guides a fusion is the
     most similar one, in training as well as in the test. The label decides only in the losses.
   * B-scans of a volume are weighted by the slice attention of the study.
@@ -146,7 +150,7 @@ class PublishedModel(nn.Module):
 
 # ------------------------------------------------------------------------------------------ EyeMoSt+
 
-ETA_WEIGHT, FUSED_CE, RANKING = 0.01, 0.5, 10.0  # weights of the modulated cross-entropy, the fused cross-entropy and the ranking loss
+ETA_WEIGHT, FUSED_CE, RANKING = 0.01, 0.5, 10.0  # weights of the modulated cross-entropy, the fused cross-entropy and the ranking loss (Eqs. 14, 17 and 18)
 
 
 class NormalInverseGamma(nn.Module):
@@ -210,12 +214,14 @@ class EyeMoStPlus(PublishedModel):
     is stored in the first of its fine classes, which leaves the calibration as it is for a softmax.
 
     The own terms are the likelihoods, the cross-entropy weighted by the evidence and the ranking loss, which
-    keeps the confidence of a correct image below that of the pair. The label loss of the study replaces the
-    cross-entropy of the fused answer. Single images and unpaired eyes take a part of that loss, so the own
-    terms are scaled to keep their published weight against the cross-entropy of the fused answer.
+    keeps the confidence of a correct image below that of the pair. The equations describe one eye, so every
+    term is a mean over the eyes. The label loss of the study replaces the cross-entropy of the fused answer.
+    Single images and unpaired eyes take a part of that loss, so the own terms are scaled to keep their
+    published weight against the cross-entropy of the fused answer.
     """
 
     ranking = RANKING
+    over_batch = staticmethod(masked_mean)
 
     def __init__(self, encoder: DualEncoder, tasks: tuple[str, ...], cfg: dict) -> None:
         super().__init__(encoder, tasks, cfg)
@@ -261,12 +267,15 @@ class EyeMoStPlus(PublishedModel):
             eta = (alpha + delta + 1.0 / beta).mean(-1)
             total = total + ETA_WEIGHT * masked_mean(eta * cross_entropy, labelled & on[:, m])
         total = total + masked_mean(student_nll(target, *fused), known & pair[:, None])
-        confidence = [p.amax(-1) for p in prob]
-        ranking = sum(
-            (F.relu(confidence[m] - confidence[2]) * target.gather(-1, prob[m].argmax(-1, keepdim=True)).squeeze(-1) * (labelled & pair)).sum()
-            for m in MODALITIES
-        )
-        return pair_share(on, labelled, weight) / FUSED_CE * (total + self.ranking * ranking)
+        confidence, correct = [p.amax(-1) for p in prob], [target.gather(-1, p.argmax(-1, keepdim=True)).squeeze(-1) for p in prob]
+        ranking = sum(F.relu(confidence[m] - confidence[2]) * correct[m] for m in MODALITIES)  # one value for every eye, Eqs. 11 and 12
+        return pair_share(on, labelled, weight) / FUSED_CE * (total + self.ranking * self.over_batch(ranking, labelled & pair))
+
+
+class EyeMoStSummedRanking(EyeMoStPlus):
+    """A check of the comparison: the released code adds up the ranking loss of a batch and averages all other terms, so with 16 pairs it is 16 times as strong."""
+
+    over_batch = staticmethod(lambda ranking, rows: (ranking * rows).sum())
 
 
 class EyeMoStNoRanking(EyeMoStPlus):
@@ -370,7 +379,12 @@ def split_heads(x: torch.Tensor, heads: int) -> torch.Tensor:
 def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, bias: torch.Tensor | None, heads: int) -> torch.Tensor:
     """Multi-head attention of (B, N, D) inputs; ``bias`` (B, keys) is added to the logits, -inf hides a key."""
     mask = None if bias is None else bias[:, None, None, :].to(q.dtype)
-    h = F.scaled_dot_product_attention(*(split_heads(x, heads) for x in (q, k, v)), attn_mask=mask)
+    q, k, v = (split_heads(x, heads) for x in (q, k, v))
+    if q.shape[2] == 1:  # written out, because the kernel of PyTorch needs about eight times as long for a single query
+        logits = q @ k.transpose(-2, -1) / math.sqrt(q.shape[-1])
+        h = (logits if mask is None else logits + mask).softmax(-1) @ v
+    else:
+        h = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
     return h.transpose(1, 2).flatten(2)
 
 
@@ -447,7 +461,11 @@ class ImdrNetwork(nn.Module):
 
 
 class Club(nn.Module):
-    """Upper bound of the mutual information of two vectors (CLUB, Cheng et al., ICML 2020) with unit variance."""
+    """Upper bound of the mutual information of two vectors (CLUB, Cheng et al., ICML 2020) with unit variance.
+
+    Mutual information is never negative. An estimate below zero only shows that the estimator lags behind the
+    features, and it counts as zero, because otherwise longer and longer features would lower the loss without end.
+    """
 
     def __init__(self, dim_x: int, dim_y: int, hidden: int = 512) -> None:
         super().__init__()
@@ -459,7 +477,7 @@ class Club(nn.Module):
         guess = torch.func.functional_call(self.net, frozen, (x,))
         own = -0.5 * (guess - y).pow(2).sum(-1)
         every = -0.5 * (guess[:, None] - y[None]).pow(2).sum(-1)
-        return own.mean() - every.mean()
+        return (own.mean() - every.mean()).clamp_min(0.0)
 
     def fit(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """Teaches the estimator. A mean over the dimensions keeps its gradient small, because all gradients are clipped together."""
@@ -484,13 +502,16 @@ class Imdr(PublishedModel):
     and the relation between the classes in the teacher's logits.
     """
 
+    mi_weight = MI_WEIGHT
+
     def __init__(self, encoder: DualEncoder, tasks: tuple[str, ...], cfg: dict) -> None:
         super().__init__(encoder, tasks, cfg)
         dim, dropout = encoder.dim, cfg["dropout"]
         self.teacher = nn.ModuleDict({t: ImdrNetwork(dim, self.classes[t], dropout, 10 * i) for i, t in enumerate(self.tasks)})
         self.student = nn.ModuleDict({t: ImdrNetwork(dim, self.classes[t], dropout, 10 * i + 5, student=True) for i, t in enumerate(self.tasks)})
-        self.shared_images = nn.ModuleDict({t: Club(dim, 2 * dim) for t in self.tasks})  # I(shared, [R_f, R_o])
-        self.between_images = nn.ModuleDict({t: Club(dim, dim) for t in self.tasks})     # I(R_f, R_o)
+        if self.mi_weight:
+            self.shared_images = nn.ModuleDict({t: Club(dim, 2 * dim) for t in self.tasks})  # I(shared, [R_f, R_o])
+            self.between_images = nn.ModuleDict({t: Club(dim, dim) for t in self.tasks})     # I(R_f, R_o)
 
     def answers(self, tokens: Tokens, batch: dict) -> tuple[dict, dict]:
         out, losses = {}, {}
@@ -499,12 +520,12 @@ class Imdr(PublishedModel):
             out[t], results = self.answer_by_rows(t, tokens, batch, ask)
             if self.training:
                 losses |= self.scaled(t, batch, self._losses(t, batch[t], self.usable(t, batch), results))
-                if "both" in results:
+                if self.mi_weight and "both" in results:
                     losses[f"imdr_mi_fit_{t}"] = self._fit(t, results["both"])
         return out, losses
 
     def _fit(self, t: str, both: dict) -> torch.Tensor:
-        """Teaches only the two estimators of the mutual information, so it needs no weight against the other losses."""
+        """Teaches only the two estimators of the mutual information. It shares nothing with the other losses but the clipping of the gradients."""
         shared, images = both["shared"], both["images"]
         return self.shared_images[t].fit(shared, torch.cat(images, -1)) + self.between_images[t].fit(images[0], images[1])
 
@@ -522,9 +543,10 @@ class Imdr(PublishedModel):
         if both is None:
             return losses
         shared, images = both["shared"], both["images"]
-        losses["imdr_mi"] = MI_WEIGHT * (
-            self.shared_images[t].bound(shared, torch.cat(images, -1)) + self.between_images[t].bound(images[0], images[1])
-        )
+        if self.mi_weight:
+            losses["imdr_mi"] = self.mi_weight * (
+                self.shared_images[t].bound(shared, torch.cat(images, -1)) + self.between_images[t].bound(images[0], images[1])
+            )
         for m, one in single.items():
             place = rows_of(pair[usable[:, m]], device)  # the pairs within the rows of this student answer
             if len(place) == 0:
@@ -533,6 +555,12 @@ class Imdr(PublishedModel):
             relation = kl_rows(class_relation(both["logits"], IMDR_TAU), class_relation(one["logits"][place], IMDR_TAU)).sum()  # over the classes, Eq. 2
             losses[f"imdr_feature_{m}"], losses[f"imdr_relation_{m}"] = 0.5 * feature, 0.5 * relation  # mean over the two incomplete inputs
         return losses
+
+
+class ImdrNoBound(Imdr):
+    """A check of the comparison: the paper leaves the weight of the bound on the mutual information open, so a weak result could come from the choice made here."""
+
+    mi_weight = 0.0
 
 
 # -------------------------------------------------------------------------------------------------- EDRL
@@ -791,4 +819,4 @@ class Focus(PublishedModel):
         return {"logits": (weight * logits).sum(-1).float(), "general": general, "specific": specific, "anchor": anchor, "fused": fused, "weight": weight}
 
 
-MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus, "eyemost_no_ranking": EyeMoStNoRanking}
+MODELS = {"eyemost": EyeMoStPlus, "imdr": Imdr, "edrl": Edrl, "focus": Focus, "eyemost_summed_ranking": EyeMoStSummedRanking, "eyemost_no_ranking": EyeMoStNoRanking, "imdr_no_bound": ImdrNoBound}

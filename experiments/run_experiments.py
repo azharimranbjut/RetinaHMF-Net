@@ -33,7 +33,8 @@ from utils.common import get_device
 from utils.config import ROOT, apply_overrides, config_from_args
 
 # A comparison method keeps the training patients, the steps of the joint training and all label losses of the full
-# model, also those on the answers from one image of a pair. Only the network after the encoders differs.
+# model, also those on the answers from one image of a pair. Only the network after the encoders differs. EyeMoSt+ is
+# the exception (REPORTED): its label loss scores only the reported classes.
 FAIR = {"model.evidential": False, "model.split": False, "loss.kd": 0.0, "loss.quality": 0.0}
 PAIRS_ONLY = {"train.unpaired": False}
 PAIRS_NO_RELIABILITY = PAIRS_ONLY | {"model.reliability": False}  # few pairs are too few to set patients aside
@@ -153,7 +154,15 @@ GROUPS: dict[str, dict[str, dict]] = {
     },
     "published": published("eyemost", "imdr", "edrl"),
     "focus": published("focus"),
-    "published_check": {"check_eyemost_no_ranking": FAIR | REPORTED | {"model.fusion": "eyemost_no_ranking"}},  # no tests, only a row of a table
+    # Rows of a table without tests: EyeMoSt+ trained longer, with the ranking loss of its released code and without this loss, and IMDR
+    # without the bound whose weight its paper leaves open.
+    "published_check": {
+        "check_eyemost_longer": LONGER | FAIR | REPORTED | {"model.fusion": "eyemost"},
+        "check_eyemost_summed": FAIR | REPORTED | {"model.fusion": "eyemost_summed_ranking"},
+        "check_eyemost_summed_longer": LONGER | FAIR | REPORTED | {"model.fusion": "eyemost_summed_ranking"},
+        "check_eyemost_no_ranking": FAIR | REPORTED | {"model.fusion": "eyemost_no_ranking"},
+        "check_imdr_no_bound": FAIR | {"model.fusion": "imdr_no_bound"},
+    },
     "endtoend": {
         "endtoend_concat": CONVENTIONAL | {"model.fusion": "concat"},
         "endtoend_early": CONVENTIONAL | {"model.fusion": "early"},  # channel stacking needs both images of an eye

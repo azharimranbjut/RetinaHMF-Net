@@ -16,7 +16,7 @@ from models.baselines import BaselineModel
 from models.build import build_model
 from models.encoders import PrecomputedTokens
 from models.published import (
-    FUSED_CE, JOINT_SHARE, PUBLISHED, AnchorFusion, ClassProxies, Club, Focus, central_moments, class_relation, correlation_loss, fuse_students, grounding,
+    FUSED_CE, JOINT_SHARE, PUBLISHED, AnchorFusion, ClassProxies, Club, Focus, attend, central_moments, class_relation, correlation_loss, fuse_students, grounding,
     js_logits, kl_rows, multi_kernel_mmd, nig_nll, prototype_loss, rows_of_tokens, student_nll, student_t,
 )
 from models.uncertainty_fusion import SoftmaxOpinion
@@ -263,9 +263,11 @@ def eyemost_loss(kind, single, unpaired=0):
 
 
 def test_eyemost_ranking_counts_only_correct_images():
-    ranking = lambda single: eyemost_loss("eyemost", single) - eyemost_loss("eyemost_no_ranking", single)
-    assert math.isclose(ranking((0.9, 0.1, 0.0)), 2 * 2 * 10 * 0.3, rel_tol=1e-4)  # two images of two eyes, each more confident than the pair by 0.3
+    ranking = lambda single, kind="eyemost", **more: eyemost_loss(kind, single, **more) - eyemost_loss("eyemost_no_ranking", single, **more)
+    assert math.isclose(ranking((0.9, 0.1, 0.0)), 2 * 10 * 0.3, rel_tol=1e-4)  # two images of each eye, more confident than the pair by 0.3, mean over the eyes
     assert ranking((0.1, 0.9, 0.0)) == 0  # a wrong image may be confident
+    assert math.isclose(ranking((0.9, 0.1, 0.0), "eyemost_summed_ranking"), 2 * ranking((0.9, 0.1, 0.0)), rel_tol=1e-4)  # the released code adds up the two pairs
+    assert math.isclose(ranking((0.9, 0.1, 0.0), unpaired=2), 0.5 * ranking((0.9, 0.1, 0.0)), rel_tol=1e-4)  # only pairs count in the mean, but they have half of the label loss
 
 
 def test_eyemost_terms_keep_their_weight_against_the_answer_of_the_pair():
@@ -289,7 +291,7 @@ def test_label_loss_of_the_reported_classes():
 
 def test_every_run_of_eyemost_scores_the_reported_classes(cfg):
     runs = {n: o for group in GROUPS.values() for n, o in group.items() if o.get("model.fusion", "").startswith("eyemost")}
-    assert set(runs) == {"published_eyemost", "published_eyemost_10", "check_eyemost_no_ranking"}
+    assert set(runs) == {"published_eyemost", "published_eyemost_10", *(f"check_eyemost_{n}" for n in ("longer", "summed", "summed_longer", "no_ranking"))}
     assert all(o["train.partitions"] == "decision" for o in runs.values())
     with pytest.raises(ValueError, match="reported classes"):
         build_model(apply_overrides(cfg, {"model.fusion": "eyemost"}), {"fundus": 8, "oct": 8})
@@ -341,6 +343,33 @@ def test_prototype_loss_by_hand():
     assert torch.allclose(prototype_loss(own, others, exact), torch.tensor(expected))
     coarse = torch.tensor([[1.0, 0, 1.0], [1.0, 1.0, 1.0]])  # "class 0 or 2" and a missing label
     assert torch.allclose(prototype_loss(own, None, coarse), torch.tensor(0.1 - 0.5))
+
+
+def test_club_bound_ends_at_zero():
+    """Mutual information is not negative, so features that oppose a lagging estimator earn nothing, however long they are."""
+    torch.manual_seed(0)
+    club, x = Club(4, 4, hidden=16), torch.randn(8, 4)
+    guess = club.net(x).detach()
+    for length in (1.0, 100.0):
+        against, along = (sign * length * guess.clone() for sign in (-1.0, 1.0))
+        against.requires_grad_(), along.requires_grad_()
+        low, high = club.bound(x, against), club.bound(x, along)
+        low.backward(), high.backward()
+        assert low == 0 and against.grad.abs().sum() == 0 and high > 0 and along.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("queries", [1, 7])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_attention_follows_the_formula(queries, hidden):
+    g = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(3, n, 16, generator=g) for n in (queries, 9, 9))
+    bias = torch.randn(3, 9, generator=g).masked_fill(torch.arange(9) > 5, -torch.inf) if hidden else None
+    expected = torch.zeros(3, queries, 16)
+    for h in range(4):
+        part = slice(4 * h, 4 * h + 4)
+        logits = torch.einsum("bqd,bkd->bqk", q[..., part], k[..., part]) / 2.0 + (0.0 if bias is None else bias[:, None])
+        expected[..., part] = logits.softmax(-1) @ v[..., part]
+    assert torch.allclose(attend(q, k, v, bias, 4), expected, atol=1e-6)
 
 
 def test_club_bound_never_teaches_the_estimator():
@@ -397,6 +426,18 @@ def test_imdr_own_losses_by_hand():
     assert torch.allclose(losses["imdr_mi"], 0.001 * bound)
     proxy = 0.5 * sum(prototype_loss(both["similarity"][m], None, y_pair) + prototype_loss(results[m]["similarity"][m], None, y_one[m]) for m in (0, 1))
     assert torch.allclose(losses["imdr_proxy"], proxy)
+
+
+def test_imdr_without_its_bound_keeps_all_other_losses():
+    whole, check = own_losses("imdr"), own_losses("imdr_no_bound")
+    assert set(whole[2]) - set(check[2]) == {"imdr_mi"} and set(check[2]) < set(whole[2])
+    assert not hasattr(check[0], "shared_images") and not hasattr(check[0], "between_images")
+    names = {name for name, _ in check[0].named_parameters()}
+    assert {n for n, _ in whole[0].named_parameters()} - names == {n for n, _ in whole[0].named_parameters() if n.startswith(("shared_images", "between_images"))}
+    for kind, estimators in (("imdr", True), ("imdr_no_bound", False)):
+        model, batch, _ = pairs_of(kind)
+        _, losses = model.train().answers(model.encode(batch), batch)
+        assert any(n.startswith("imdr_mi") for n in losses) == estimators and "imdr_proxy_dr" in losses
 
 
 def test_imdr_joint_point_is_the_product_with_the_prior():
