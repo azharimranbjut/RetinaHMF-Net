@@ -128,6 +128,7 @@ COLUMNS = {
 }
 VALUES = {
     "run": NAMES, "b": NAMES, "task": TASKS | {"either": "At least one"}, "dataset": SET_NAMES, "population": {"all": "All", "mixed block": "Primary eyes"},
+    "cue": {"patient number": "patient ID"},
 }
 # Every family of tests in experiments.analyse.comparison_jobs: what it compares, and whether it was planned before its values were known.
 FAMILIES = {
@@ -800,7 +801,7 @@ def main(cfg: dict) -> None:
     same_task = "The rows for DR and DME count only the referral for the same task"
     classes = "OCT2017 is scored in four classes (normal, DME, CNV, drusen) and MMRDR in three (no DME, DME that spares the center, DME that involves it)"
     tables = {
-        "02_datasets": (f"Records of every class in the datasets after the audit. Stage 1 counts its training and its validation images, and stage 3 uses at most {cfg['tokens']['max_unpaired']} of the listed images of each dataset. DR grades run from 0 (no DR) to 4 (PDR), 1-3 is NPDR without a grade, and n/a means that no patient numbers are published. The eyes of OCT-AND-EYE-FUNDUS are used by cross-validation, and DeepDRiD, OCTDL, and Duke are external tests", dataset_table(cfg)),
+        "02_datasets": (f"Records of every class in the datasets after the audit. Stage 1 counts its training and its validation images, and stage 3 uses at most {cfg['tokens']['max_unpaired']} of the listed images of each dataset. DR grades run from 0 (no DR) to 4 (PDR), 1-3 is NPDR without a grade, and n/a means that no patient IDs are published. The eyes of OCT-AND-EYE-FUNDUS are used in cross-validation, and DeepDRiD, OCTDL, and Duke are external tests", dataset_table(cfg)),
         "03_configuration": ("Size and training time of the components (wall-clock time on the laptop, with several runs of stage 3 at the same time)", configuration_table(cfg)),
         "03c_settings": ("Settings of RetinaHMF-Net", settings_table(cfg)),
         "03e_published": ("Settings of the reimplemented published models. Apart from the anchor of FOCUS, everything else, such as the encoders, the training images, the optimizer, the number of steps, and the calibration, is the same as for the other fusion methods. Except for the classes of EyeMoSt+, this also holds for the label loss", published_settings() if any(map(r.has, PUBLISHED)) else pd.DataFrame()),
@@ -823,7 +824,7 @@ def main(cfg: dict) -> None:
         "06d_published_tests": (f"Further comparisons with the reimplemented published models (positive: the first method is better): RetinaHMF-Net with a tenth of the paired patients, plain concatenation, the better image of each task, and missing or degraded images. {primary_tests}", published_tests_table(r)),
         "07_ablation": (f"Ablation of the components on {primary}: means over {repeats} seeds and differences, RetinaHMF-Net minus row, with 95% confidence intervals below, and p-values after the correction of Holm. {same_encoders}. Without HSL, a network sees no unpaired image in stage 3 and scores only the label set, whereas the networks on pairs only in the other tables keep all partitions. {all_patients}", with_differences(r, "ablation", [FULL, *GROUPS["ablation"]])),
         "07b_mechanisms": (f"Single design decisions on {primary}. {all_patients}. {conflict_note}", with_differences(r, "mechanism", [FULL, *GROUPS["mechanism"]])),
-        "07d_evidence_function": ("Evidence function, length of the training, and a reliability that is learned with the evidence instead of afterward on patients of its own, compared on unpaired training images that were held out, by patient where patient numbers are published: mean and range of three repetitions", evidence_function_table(read("analysis/evidence_function.csv"))),
+        "07d_evidence_function": ("Evidence function, length of the training, and a reliability that is learned with the evidence instead of afterward on patients of its own, compared on unpaired training images that were held out, by patient where patient IDs are published: mean and range of three repetitions", evidence_function_table(read("analysis/evidence_function.csv"))),
         "07e_ablation_nll": (f"Macro F1-score and NLL of the variants in the ablation study on {primary}. A positive gain means that RetinaHMF-Net is better, with a higher macro F1-score or a lower NLL", ablation_details(r)),
         "07c_balancing": (f"Task balancing and single-task models on {primary}. {same_encoders}", with_differences(r, "balancing", [FULL, *GROUPS["balancing"]])),
         "08_robustness_dr": ("DR grading (QWK) with missing or degraded images. Without paired training eyes, OCT alone holds no evidence for DR, so that every eye receives the same answer and the QWK is 0. An empty cell means that the model has no input", robustness_table(r, "dr")),
