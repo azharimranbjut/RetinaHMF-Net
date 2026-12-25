@@ -49,6 +49,7 @@ STEPS: list[tuple[str, list[str], str | None]] = [
     *(encoder(m, name, backbone) for m in ("fundus", "oct") for name, backbone in (("resnet50", "resnet50.a1_in1k"), ("efficientnet_b3", "efficientnet_b3.ra2_in1k"))),
     ("grid", ["experiments.run_experiments", "--workers", "3"], None),
     ("endtoend", ["experiments.run_experiments", "--groups", "endtoend"], None),
+    ("start", ["experiments.run_experiments", "--groups", "start"], None),
     *(scratch(m) for m in ("fundus", "oct")),
     ("views", ["training.anchor"], "datasets/cache/views_oct.npy"),
     ("focus", ["experiments.run_experiments", "--groups", "focus", "--workers", "2"], None),

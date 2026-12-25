@@ -17,10 +17,10 @@ import pandas as pd
 
 from experiments.analyse import (
     CALIBRATION_RUNS, CONDITIONS, CONVENTIONAL, DR_ONLY, EXTERNAL_METRICS, FEW_PAIRS, FEW_PUBLISHED, FEWER_PAIRS, FIELD_PAIRS, FULL, GAIN, GAIN_OF_PAIRS, LENGTH_PAIRS,
-    LEVEL_CUTS, ON_THE_CURVES, PRIMARY, PUBLISHED, PUBLISHED_CHECKS, PUBLISHED_PAIRS, ROBUSTNESS, SITUATION_PAIRS, UNCALIBRATED, UNPAIRED_IMAGES, UNPAIRED_ONLY,
+    LEVEL_CUTS, ON_THE_CURVES, PRIMARY, PUBLISHED, PUBLISHED_CHECKS, PUBLISHED_PAIRS, ROBUSTNESS, SITUATION_PAIRS, START_PAIRS, UNCALIBRATED, UNPAIRED_IMAGES, UNPAIRED_ONLY,
 )
 from experiments.late_fusion import SOURCES, WEIGHTS
-from experiments.run_experiments import CURVES, FRACTIONS, GROUPS
+from experiments.run_experiments import CURVES, FRACTIONS, GROUPS, STARTS
 from models import published as rebuilt
 from models.uncertainty_fusion import LOGIT_LIMIT, RULES
 from preprocessing.build_manifest import WITHOUT_PATIENT_NUMBERS
@@ -73,6 +73,10 @@ CURVE_NAMES = {
     "pairs_no_reliability": "RetinaHMF-Net, pairs only, no reliability",
     "product": "Product of experts", "concat": "Concatenation", "transformer": "Multimodal transformer",
     "endtoend": "Concatenation, end to end on the pairs",
+}
+START_NAMES = {
+    "retinal": "End-to-end network from our encoders", "retinal_small_rate": "The same with a ten times smaller learning rate",
+    "retinal_frozen": "The same with frozen encoders",
 }
 POINTS = {f"efficiency_{c}_{round(100 * f)}": (c, round(100 * f)) for c in CURVES for f in FRACTIONS} | {full: (c, 100) for c, (_, full) in CURVES.items()}
 CHOICE_NAMES = {
@@ -146,6 +150,8 @@ FAMILIES = {
     "which pairs matter": ("Hidden pairing, pairs of the primary population", "yes"),
     "unpaired images in stage 3": ("Stage 3 with against without unpaired images", "no"),
     "end-to-end training on few pairs": ("End-to-end network on few pairs", "after its first results on all pairs"),
+    "start from the retinal encoders": ("RetinaHMF-Net against end-to-end networks from our encoders", "after all other results"),
+    "effect of the start": ("End-to-end network from our encoders against ImageNet weights", "after all other results"),
     "field match": ("Central part against whole wide-field photographs", "after runs of an earlier version"),
     "training length": ("Longer against usual joint training", "yes"),
     "ablation": ("RetinaHMF-Net against variants without components", "yes"),
@@ -438,7 +444,7 @@ def settings_table(cfg: dict) -> pd.DataFrame:
         ("Stage 3", "Batch", f"{d['batch_paired']} paired eyes, {d['batch_fundus']} fundus photographs, {d['batch_oct']} OCT records, at most {d['max_slices']} B-scans of each eye ({d['max_slices_eval']} in the test)"),
         ("Stage 3", "Reliability", f"learned afterward in {t['reliability_steps']} steps on {100 * t['reliability_share']:.0f}% of the training patients, who are used for nothing else"),
         ("Stage 3", "Training", f"{t['steps']} steps ({t['warmup_steps']} for the warm-up), learning rate {t['lr_head']:g}, weight decay {t['weight_decay']}, gradient norm at most {t['clip']:g}, weight average {t['ema']}"),
-        ("Stage 3", "End-to-end networks", f"as in stage 3, but from the pixels of {d['batch_paired']} paired eyes, learning rate {GROUPS['endtoend'][CONVENTIONAL[0]]['train.lr_encoder']:g} for the encoders, which start from ImageNet weights"),
+        ("Stage 3", "End-to-end networks", f"as in stage 3, but from the pixels of {d['batch_paired']} paired eyes, learning rate {GROUPS['endtoend'][CONVENTIONAL[0]]['train.lr_encoder']:g} for the encoders, which start from ImageNet weights or, in a later test, from those of stage 1 (also with {STARTS['retinal_small_rate']['train.lr_encoder']:g} and frozen)"),
         ("All stages", "Class balance", f"sampling weight of a record: number of records with the same label combination to the power of -{d['balance_power']}"),
         ("Loss", "Evidence penalty", f"{w['kl']}, rising during the first {100 * w['kl_warmup']:.0f}% of the training"),
         ("Loss", "Single-modality answers", f"supervision {w['subset']}, distillation {w['kd']}"),
@@ -546,6 +552,20 @@ def few_pairs_table(r: Results) -> pd.DataFrame:
         share = f"{b.rsplit('_', 1)[1]}%"
         head = {"Paired patients, end-to-end network": share, "Paired patients, RetinaHMF-Net": "none" if a == UNPAIRED_ONLY else share}
         rows.append((head, differences(r, "RetinaHMF-Net minus end-to-end network", "end-to-end training on few pairs", b, a=a, nll="NLL gain of RetinaHMF-Net")))
+    return with_results(rows)
+
+
+def start_table(r: Results) -> pd.DataFrame:
+    """The conventional network from the encoders of stage 1, with the values of both methods of every comparison."""
+    name = lambda n: next((START_NAMES[k] for k in STARTS if re.fullmatch(rf"start_{k}_\d+", n)), "End-to-end network from ImageNet weights" if "endtoend" in n else "RetinaHMF-Net")
+    rows = []
+    for family, a, b in START_PAIRS:
+        cells = {}
+        for t, label in TASKS.items():
+            metric, (delta, p) = f"{label} {METRIC_NAMES[PRIMARY[t]]}", r.difference(family, b, t, a=a)
+            if delta:
+                cells |= {f"{metric}, first": r.cell(a, t, PRIMARY[t]), f"{metric}, second": r.cell(b, t, PRIMARY[t]), f"First minus second ({label})": delta, f"p, Holm ({label})": p}
+        rows.append(({"Paired patients": f"{b.rsplit('_', 1)[1]}%", "First": name(a), "Second": name(b)}, cells))
     return with_results(rows)
 
 
@@ -845,6 +865,7 @@ def main(cfg: dict) -> None:
         "13b_pairing": ("Full model against training with hidden pairing and with pairs of the primary population only (positive: the first method is better, also for the NLL)", contrasts(r, "which pairs matter")),
         "13d_unpaired_images": (f"RetinaHMF-Net with the unpaired images in stage 3 against networks that learn from the same pairs only ({gain_note}), tested after the first values were known. {primary_tests}. All rows use the encoders that were trained on the unpaired images{unfinished(UNPAIRED_IMAGES)}", unpaired_images_table(r)),
         "13e_end_to_end": (f"RetinaHMF-Net with the unpaired images against a conventional network, the concatenation of both encoders, which starts from ImageNet weights and learns end to end from a share of the paired patients alone (positive: RetinaHMF-Net is better; {gain_note}). The comparison was planned after the first results of this network with all paired patients and before any result with fewer. {primary_tests}{no_temperature}{unfinished(FEW_PAIRS)}", few_pairs_table(r)),
+        "13f_retinal_start": (f"The conventional network from the encoders that stage 1 trained on the unpaired images instead of ImageNet weights (positive: the first method is better). It learns from the same share of the paired patients alone, end to end or with frozen encoders. The runs and both families of tests were fixed when all other results were known, but before any of these networks was trained. {primary_tests}", start_table(r)),
         "14_reliability": ("AUROC with which a low reliability or a low confidence finds the wrong answers of each single modality, and the difference between both. This difference was added after both values were known", readable(read("analysis/reliability.csv"))),
         "14b_evidence": ("Share of the fused evidence by source, as means over the eyes (a description of the model, not a cause). The conflict is 1 minus the agreement of both images", readable(read("analysis/evidence.csv"))),
         "14d_discount": ("What the discount by the learned reliability does to the answers from one image: NLL before the calibration with the discount and after it was undone (positive: the discount lowers the NLL). With two images, the reliability also weighs one image against the other, which this table cannot show. This analysis was added after the main results were known", readable(read("analysis/discount.csv"), "Gain by the discount")),

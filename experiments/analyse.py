@@ -39,7 +39,7 @@ from evaluation.results import METRICS, Predictions, before_calibration, compare
 from evaluation.statistical_analysis import PAIRED_REPLICATES, bootstrap_ci, delong_test, holm, mcnemar_test, one_per_patient
 from experiments.late_fusion import SOURCES, WEIGHTS
 from experiments.late_fusion import main as late_fusion
-from experiments.run_experiments import CURVES, FRACTIONS, GROUPS
+from experiments.run_experiments import CURVES, FRACTIONS, GROUPS, START_FRACTIONS, STARTS
 from losses.label_space import SPACES, VIEWS, aggregate, view_label
 from models.uncertainty_fusion import RULES
 from utils.config import config_from_args, resolve
@@ -86,6 +86,11 @@ UNPAIRED_IMAGES = [(FULL if f == 1 else f"efficiency_retinahmf_{round(100 * f)}"
 # Planned after the first results of this network with all pairs, before any result with fewer pairs.
 FEW_PAIRS = [(UNPAIRED_ONLY, f"efficiency_endtoend_{round(100 * f)}") for f in FRACTIONS[1:]]
 FEW_PAIRS += [(f"efficiency_retinahmf_{round(100 * f)}", f"efficiency_endtoend_{round(100 * f)}") for f in FRACTIONS[1:]]
+# The conventional network from the encoders of stage 1 instead of ImageNet weights: against RetinaHMF-Net with the same patients, and
+# against its own start from ImageNet weights. Fixed when all other results were known, before these runs were started (docs/retinal_start.md).
+START, EFFECT_OF_START = "start from the retinal encoders", "effect of the start"
+START_PAIRS = [(START, f"efficiency_retinahmf_{round(100 * f)}", f"start_{label}_{round(100 * f)}") for f in START_FRACTIONS for label in STARTS]
+START_PAIRS += [(EFFECT_OF_START, f"start_retinal_{round(100 * f)}", f"efficiency_endtoend_{round(100 * f)}") for f in START_FRACTIONS]
 # Three groups that a review of the first complete results asked for, so all of their values were known before.
 OTHER_FUSIONS = ("product", "concat", "transformer")  # with a curve of their own
 FEWER_PAIRS = [(f"efficiency_retinahmf_{s}", f"efficiency_{c}_{s}") for s in (0, 10, 25, 50) for c in OTHER_FUSIONS]
@@ -209,7 +214,7 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
     """Holm's correction acts inside each family and task on the primary metric.
 
     The families were fixed in advance, except DR_ONLY, "before the calibration" and those of SITUATION_PAIRS,
-    UNPAIRED_IMAGES, FEW_PAIRS, FEWER_PAIRS, GAIN_OF_PAIRS, LONGER_NO_PAIRS and PUBLISHED_PAIRS, see the comments above.
+    UNPAIRED_IMAGES, FEW_PAIRS, START_PAIRS, FEWER_PAIRS, GAIN_OF_PAIRS, LONGER_NO_PAIRS and PUBLISHED_PAIRS, see the comments above.
     FIELD_PAIRS, "wide-field eyes" and two rows of the group "mechanism" (softplus evidence, reliability on the
     same patients) were planned after first results of earlier versions, but before the final runs.
     """
@@ -230,6 +235,7 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
     pairs += [(family, (a, c), (b, c)) for family, c, a, b in (*SITUATION_PAIRS, *PUBLISHED_PAIRS)]
     pairs += [("unpaired images in stage 3", plain(a), plain(b)) for a, b in UNPAIRED_IMAGES]
     pairs += [("end-to-end training on few pairs", plain(a), plain(b)) for a, b in FEW_PAIRS]
+    pairs += [(family, plain(a), plain(b)) for family, a, b in START_PAIRS]
     pairs += [("fusion methods, fewer pairs", plain(a), plain(b)) for a, b in FEWER_PAIRS]
     pairs += [("gain of the pairs", plain(a), plain(b)) for a, b in GAIN_OF_PAIRS]
     pairs += [("longer training without pairs", plain(a), plain(b)) for a, b in LONGER_NO_PAIRS]
@@ -243,12 +249,13 @@ def comparison_jobs(cfg: dict, available: set[str], replicates: int) -> list[tup
 
 
 def only_complete_families(jobs: list[tuple], seeds: dict[str, list[int]]) -> list[tuple]:
-    """Holm's correction counts all four published models, so none of them is tested before each has the seeds of the full model."""
-    waiting = [n for n in seeds if n.startswith("published_") and seeds[n] != seeds[FULL]]
-    if not waiting:
-        return jobs
-    print(f"No tests with the published models yet, these runs are not finished: {', '.join(waiting)}")
-    return [job for job in jobs if not job[1].startswith("published models")]
+    """Holm's correction counts all runs of these families, so none of them is tested before each has the seeds of the full model."""
+    for runs, families, words in (("published_", "published models", "the published models"), ("start_", (START, EFFECT_OF_START), "the networks from the retinal encoders")):
+        waiting = [n for n in seeds if n.startswith(runs) and seeds[n] != seeds[FULL]]
+        if waiting:
+            print(f"No tests with {words} yet, these runs are not finished: {', '.join(waiting)}")
+            jobs = [job for job in jobs if not job[1].startswith(families)]
+    return jobs
 
 
 def correct(table: pd.DataFrame) -> pd.DataFrame:

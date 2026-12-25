@@ -12,7 +12,7 @@ from sklearn.metrics import roc_auc_score
 from evaluation.metrics import auroc as make_tables_auroc
 from evaluation.statistical_analysis import bootstrap_indices
 from experiments import analyse, case_study, make_figures, make_tables
-from experiments.run_experiments import CURVES, FRACTIONS, GROUPS, WITHOUT_ZERO
+from experiments.run_experiments import CURVES, FRACTIONS, GROUPS, WITHOUT_ZERO, STARTS
 from losses.label_space import VIEWS
 from models.uncertainty_fusion import RULES, trust_factor
 from utils.common import write_json
@@ -87,7 +87,7 @@ def cfg(tmp_path_factory):
         "fundus_path": "", "oct_paths": "", "fundus_index": np.arange(EYES), "oct_indices": "1|2", "dr": np.array(["0", "1|2|3", "4"])[DR], "dme": np.where(DME, "1|2", "0|3|4"),
     }).to_csv(root / "manifest.csv", index=False)
     write_json(root / "stage1_fundus.json", {"seconds": 60, "train_rows": 10, "backbone": "toy", "parameters_m": 1.0})
-    names = {n for group in ("main", "unimodal", "fusion", "ablation", "mechanism", "balancing", "field", "length", "endtoend", "published", "focus", "published_check") for n in GROUPS[group]}
+    names = {n for group in ("main", "unimodal", "fusion", "ablation", "mechanism", "balancing", "field", "length", "endtoend", "start", "published", "focus", "published_check") for n in GROUPS[group]}
     names |= {f"efficiency_{c}_{round(100 * f)}" for c in CURVES for f in FRACTIONS if f > 0 or c not in WITHOUT_ZERO} | {full for _, full in CURVES.values()}
     for name in sorted(names):
         number = zlib.crc32(name.encode())  # the toy data of a run stay the same when other runs are added
@@ -181,6 +181,8 @@ def test_published_models_are_tested_only_together(capsys):
     assert analyse.only_complete_families(jobs, seeds) == jobs and not capsys.readouterr().out
     assert analyse.only_complete_families(jobs, seeds | {"published_focus": [0]}) == jobs[:1]
     assert "published_focus" in capsys.readouterr().out
+    jobs, seeds = [(None, "fusion"), (None, analyse.START), (None, analyse.EFFECT_OF_START)], {analyse.FULL: [0, 1], "start_retinal_10": [0, 1], "start_retinal_25": [0, 1]}
+    assert analyse.only_complete_families(jobs, seeds) == jobs and analyse.only_complete_families(jobs, seeds | {"start_retinal_25": []}) == jobs[:1]
 
 
 def test_differences_between_two_signs_rest_on_the_same_patients(cfg):
@@ -304,6 +306,11 @@ def test_other_decisions_of_the_analysis(cfg):
     tests = r.differences[(r.differences["family"] == "end-to-end training on few pairs") & (r.differences["metric"] == "qwk")]
     assert list(zip(tests["a"], tests["b"])) == analyse.FEW_PAIRS and few.iloc[:, 1].tolist() == ["none"] * 3 + ["10%", "25%", "50%"]
     assert [float(x.split()[0]) for x in few.iloc[:, 2]] == [round(x, 3) for x in tests["difference"]] and (few != "").all(axis=None)  # one row for each first method
+    start = make_tables.start_table(r)
+    tests = r.differences[r.differences["family"].isin([analyse.START, analyse.EFFECT_OF_START]) & (r.differences["metric"] == "qwk")]
+    assert list(zip(tests["family"], tests["a"], tests["b"])) == analyse.START_PAIRS and start["Paired patients"].tolist() == ["10%"] * 3 + ["25%"] * 3 + ["10%", "25%"]
+    assert [float(x.split()[0]) for x in start["First minus second (DR)"]] == [round(x, 3) for x in tests["difference"]] and (start != "").all(axis=None)
+    assert set(start["First"]) == {"RetinaHMF-Net", "End-to-end network from our encoders"} and start["Second"].nunique() == 4
     wide = r.differences[r.differences["family"] == "wide-field eyes"]
     assert set(zip(wide["a"], wide["b"])) == {("retinahmf", "unimodal_fundus"), ("retinahmf", "unimodal_oct"), (analyse.UNPAIRED_ONLY, "retinahmf")}
     assert set(r.differences.loc[r.differences["family"] == "field match", "b"]) == set(GROUPS["field"])
@@ -455,7 +462,7 @@ def test_every_table_is_written(cfg):
     marks = {family: planned for family, (_, planned) in make_tables.FAMILIES.items()}
     later = {family for family, *_ in analyse.SITUATION_PAIRS} | {"unpaired images in stage 3", "fusion methods, fewer pairs", "gain of the pairs", "longer training without pairs", analyse.DR_ONLY[1]}
     assert {family for family, planned in marks.items() if planned == "no"} == later
-    assert {family for family, planned in marks.items() if planned not in ("yes", "no")} == {analyse.DR_ONLY[0], "end-to-end training on few pairs", "wide-field eyes", "field match", "mechanism"} | {family for family, *_ in analyse.PUBLISHED_PAIRS} | {"published models against one image"}
+    assert {family for family, planned in marks.items() if planned not in ("yes", "no")} == {analyse.DR_ONLY[0], "end-to-end training on few pairs", "wide-field eyes", "field match", "mechanism", analyse.START, analyse.EFFECT_OF_START} | {family for family, *_ in analyse.PUBLISHED_PAIRS} | {"published models against one image"}
     referral = pd.read_csv(folder / "21b_referral_differences.csv")
     row = {"b": "unimodal_oct", "task": "dr", "event": "wrong", "difference": 0.0, "low": -1.04, "high": 0.0}
     assert make_tables.referral_differences(pd.DataFrame([row])).iloc[0, -1] == "0.0 [-1.0, 0.0]"
@@ -476,7 +483,8 @@ def test_every_table_is_written(cfg):
     assert not [c for p in folder.glob("*.csv") for c in pd.read_csv(p, nrows=0).columns if "_" in c]  # words, no keys
     text = (folder / "tables.md").read_text(encoding="utf-8")
     assert "nan" not in text.lower().replace("finance", "") and r"\begin{tabular}" in (folder / "06_fusion.tex").read_text(encoding="utf-8")
-    assert not {n for group in GROUPS.values() for n in group if not n.startswith("efficiency_") and not n.endswith("_10")} - set(make_tables.NAMES)
+    assert not {n for group in GROUPS.values() for n in group if not n.startswith(("efficiency_", "start_")) and not n.endswith("_10")} - set(make_tables.NAMES)
+    assert set(make_tables.START_NAMES) == set(STARTS)
     assert set(RULES) == set(make_tables.RULE_NAMES)
     assert max(map(len, [*make_tables.NAMES.values(), *make_tables.CURVE_NAMES.values()])) < 48  # a longer name makes the whole table small
 
