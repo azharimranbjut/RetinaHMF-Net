@@ -8,7 +8,7 @@ Finished runs of the grid always stay. Delete results/runs first if the data, th
 have changed, for example with --start tokens.
 
 The download is about 26 GB. On a laptop with a GeForce RTX 4060 (8 GB), the six encoders took 3.4 hours,
-the 1,200 fusion networks 3.6 hours with three workers, the 75 networks that are trained end to end from ImageNet weights
+the 1,170 fusion networks 3.6 hours with three workers, the 75 networks that are trained end to end from ImageNet weights
 4.2 hours, the 90 that start from our encoders 3.3 hours, and the published models of models/published.py about 5 hours.
 """
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Synergy anchor of FOCUS (Zeng et al., AAAI 2027), the only published model with a network of its own on the pixels.
+"""Synergy anchor of FOCUS (Zeng et al., AAAI 2027), the only one of the four published models with a network of its own on the pixels.
 
     python -I run.py training.anchor        # once, after training.extract_tokens and the two trainings below
 

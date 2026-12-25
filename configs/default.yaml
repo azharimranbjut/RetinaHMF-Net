@@ -6,7 +6,7 @@ paths:
   manifest: metadata/unified_manifest.csv
   cache: datasets/cache
   checkpoints: checkpoints
-  results: results/runs
+  results: results/runs      # tables/, figures/ and analysis/ are written next to this folder, and old files in them are deleted
 
 data:
   fundus_size: 320

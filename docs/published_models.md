@@ -1,5 +1,8 @@
 # Published models: settings and tests, fixed before their results
 
+Note, added on 2026-12-25: the checks, reviews and readers that this file and the commit messages mention, also where they are called
+independent, were separate runs of an AI tool (Claude). They were not outside persons. This note changes nothing in the dated text below.
+
 RetinaHMF-Net is compared with four published models that were rebuilt in `models/published.py`: EyeMoSt+, IMDR, EDRL and FOCUS.
 They were added on 2026-12-24, when the results of all other methods were known. The two parts below were written before any test
 result of the four models was read. A first trial of FOCUS, which scored only the validation eyes of three folds, was made earlier
