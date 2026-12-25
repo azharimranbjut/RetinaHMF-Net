@@ -37,3 +37,11 @@ family and task. Two new families, so that no earlier p-value changes:
 - If it is not significantly better than one of them, the paper says that the encoders trained on unpaired images can explain the
   advantage for this task, and it limits the claim to the network from ImageNet weights.
 - The abstract, highlights, conclusion and cover letter follow the same rule.
+
+## Outcome (added on 2026-12-25, after all 90 runs; the text above was not changed)
+
+- No setting was changed, and all runs are reported (table 13f).
+- RetinaHMF-Net is not significantly better than any of the three versions, neither for DR nor for DME, with 13 or 32 patients.
+- `start_retinal` is significantly better than the network from ImageNet weights, for both diseases and at both shares.
+- By the rule above, the paper therefore says that the encoders trained on unpaired images can explain the advantage with few pairs, for
+  both diseases, and it limits this advantage to end-to-end training from ImageNet weights.

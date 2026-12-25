@@ -38,10 +38,10 @@ NAMES = {
     "fusion_average": "Probability average", "fusion_product": "Product of experts", "fusion_dempster": "Dempster's rule",
     "fusion_concat_joint_only": "Concatenation, joint answer only", "fusion_transformer_joint_only": "Multimodal transformer, joint answer only",
     "ablation_baseline": "Baseline: concatenation, pairs only", "ablation_hsl": "+ HSL", "ablation_hsl_pspl": "+ HSL + PSPL",
-    "ablation_hsl_pspl_tcuf": "+ HSL + PSPL + TCUF", "ablation_no_hsl": "Without HSL (pairs only)",
+    "ablation_hsl_pspl_tcuf": "+ HSL + PSPL + TCUF (without MMRD)", "ablation_no_hsl": "Without HSL (pairs only)",
     "ablation_no_pspl": "Without PSPL", "ablation_no_tcuf": "Without TCUF",
     "mechanism_label_set_loss": "Likelihood of the label set", "mechanism_label_resolved_partitions": "Partitions chosen per label",
-    "mechanism_softplus_evidence": "Softplus evidence", "mechanism_stronger_kl": "Ten times stronger KL penalty", "mechanism_exact_labels_only": "Exact labels only",
+    "mechanism_softplus_evidence": "Softplus evidence", "mechanism_stronger_kl": "Ten times larger weight of the KL term", "mechanism_exact_labels_only": "Exact labels only",
     "mechanism_double_counting": "Shared evidence added twice", "mechanism_no_conflict": "No conflict discount",
     "mechanism_evidence_conflict": "Conflict scales the evidence", "mechanism_no_reliability": "No reliability",
     "mechanism_reliability_same_patients": "Reliability learned with the evidence",
@@ -53,7 +53,7 @@ NAMES = {
     "efficiency_primary_pairs_100": "Pairs of the primary population only",
     "efficiency_product_0": "Product of experts, no paired training eyes", "efficiency_concat_0": "Concatenation, no paired training eyes",
     "efficiency_transformer_0": "Multimodal transformer, no paired training eyes",
-    "endtoend_early": "Early fusion, end to end on the pairs", "endtoend_concat": "Concatenation, end to end on the pairs",
+    "endtoend_early": "Early fusion, end to end", "endtoend_concat": "Concatenation, end to end",
     "field_whole": "RetinaHMF-Net, whole photographs", "field_whole_no_pairs": "No paired training eyes, whole photographs",
     "field_whole_concat": "Concatenation, whole photographs", "field_whole_fundus": "Fundus only, whole photographs",
     "length_retinahmf": "RetinaHMF-Net, longer training", "length_no_pairs": "No paired training eyes, longer training",
@@ -66,13 +66,13 @@ NAMES = {
     "check_edrl_no_js": "EDRL without its Jensen-Shannon divergence",
 }
 FEW_NAMES = dict(zip(FEW_PUBLISHED, (f"{NAMES[n]}, 10% of the pairs" for n in (FULL, "fusion_concat", *PUBLISHED))))
-# Outside the ablation table, "+ HSL + PSPL + TCUF" and "No distillation" would not say which network they belong to.
+# Outside the ablation table, "+ HSL + PSPL + TCUF (without MMRD)" and "No distillation" would not say which network they belong to.
 FULL_NAMES = {"ablation_hsl_pspl_tcuf": "RetinaHMF-Net without MMRD", "mechanism_no_distillation": "RetinaHMF-Net without distillation"}
 CURVE_NAMES = {
     "retinahmf": "RetinaHMF-Net", "no_pairing": "RetinaHMF-Net, pairing hidden", "pairs_only": "RetinaHMF-Net, pairs only",
     "pairs_no_reliability": "RetinaHMF-Net, pairs only, no reliability",
     "product": "Product of experts", "concat": "Concatenation", "transformer": "Multimodal transformer",
-    "endtoend": "Concatenation, end to end on the pairs",
+    "endtoend": "Concatenation, end to end from ImageNet weights",
 }
 START_NAMES = {
     "retinal": "End-to-end network from our encoders", "retinal_small_rate": "The same with a ten times smaller learning rate",
@@ -163,14 +163,14 @@ FAMILIES = {
     "fusion methods, missing_fundus": ("Fusion methods, fundus missing", "no"),
     "fusion methods, degraded_both_seen": ("Fusion methods, both images degraded", "no"),
     "fusion methods, degraded_both_unseen": ("Fusion methods, both images degraded, new types", "no"),
-    "published models": ("RetinaHMF-Net against four published models", "after all other results"),
-    "published models, few pairs": ("The same with a tenth of the paired patients", "after all other results"),
-    "published models against concatenation": ("Concatenation against four published models", "after all other results"),
-    "published models against one image": ("Better image of each task against four published models", "after all other results"),
-    "published models, missing_oct": ("Published models, OCT missing", "after all other results"),
-    "published models, missing_fundus": ("Published models, fundus missing", "after all other results"),
-    "published models, degraded_both_seen": ("Published models, both images degraded", "after all other results"),
-    "published models, degraded_both_unseen": ("Published models, both images degraded, new types", "after all other results"),
+    "published models": ("RetinaHMF-Net against four published models", "after all earlier results"),
+    "published models, few pairs": ("The same with a tenth of the paired patients", "after all earlier results"),
+    "published models against concatenation": ("Concatenation against four published models", "after all earlier results"),
+    "published models against one image": ("Better image of each task against four published models", "after all earlier results"),
+    "published models, missing_oct": ("Published models, OCT missing", "after all earlier results"),
+    "published models, missing_fundus": ("Published models, fundus missing", "after all earlier results"),
+    "published models, degraded_both_seen": ("Published models, both images degraded", "after all earlier results"),
+    "published models, degraded_both_unseen": ("Published models, both images degraded, new types", "after all earlier results"),
     "training with single images": ("Training with against without single images", "no"),
     "two parts of MMRD": ("Labels and distillation of MMRD, one by one", "no"),
 }
@@ -444,9 +444,9 @@ def settings_table(cfg: dict) -> pd.DataFrame:
         ("Stage 3", "Batch", f"{d['batch_paired']} paired eyes, {d['batch_fundus']} fundus photographs, {d['batch_oct']} OCT records, at most {d['max_slices']} B-scans of each eye ({d['max_slices_eval']} in the test)"),
         ("Stage 3", "Reliability", f"learned afterward in {t['reliability_steps']} steps on {100 * t['reliability_share']:.0f}% of the training patients, who are used for nothing else"),
         ("Stage 3", "Training", f"{t['steps']} steps ({t['warmup_steps']} for the warm-up), learning rate {t['lr_head']:g}, weight decay {t['weight_decay']}, gradient norm at most {t['clip']:g}, weight average {t['ema']}"),
-        ("Stage 3", "End-to-end networks", f"as in stage 3, but from the pixels of {d['batch_paired']} paired eyes, learning rate {GROUPS['endtoend'][CONVENTIONAL[0]]['train.lr_encoder']:g} for the encoders, which start from ImageNet weights or, in a later test, from those of stage 1 (also with {STARTS['retinal_small_rate']['train.lr_encoder']:g} and frozen)"),
+        ("Stage 3", "End-to-end networks", f"as in stage 3, but from the pixels of {d['batch_paired']} paired eyes, learning rate {GROUPS['endtoend'][CONVENTIONAL[0]]['train.lr_encoder']:g} for the encoders, which start from ImageNet weights or, in a later test, from those of stage 1 (also with {STARTS['retinal_small_rate']['train.lr_encoder']:.5f} and frozen)"),
         ("All stages", "Class balance", f"sampling weight of a record: number of records with the same label combination to the power of -{d['balance_power']}"),
-        ("Loss", "Evidence penalty", f"{w['kl']}, rising during the first {100 * w['kl_warmup']:.0f}% of the training"),
+        ("Loss", "KL term", f"{w['kl']}, rising during the first {100 * w['kl_warmup']:.0f}% of the training"),
         ("Loss", "Single-modality answers", f"supervision {w['subset']}, distillation {w['kd']}"),
         ("Loss", "Representation", f"alignment {w['align']} (temperature {w['temperature']}), orthogonality {w['orth']}, reconstruction {w['recon']}"),
         ("Loss", "Quality", w["quality"]),

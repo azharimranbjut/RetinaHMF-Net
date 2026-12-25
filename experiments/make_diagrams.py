@@ -131,7 +131,7 @@ def architecture(cfg: dict) -> plt.Figure:
         c.arrow((10.1, y), (12.1, y))
         c.box(12.1, y - 4.4, 12, 8.8, "ConvNeXt-Tiny\n320 px" if kind == "fundus" else "Swin-Tiny\n224 px", light[kind])
         c.arrow((24.1, y), (26.6, y))
-        c.box(26.6, y - 4.4, 11.6, 8.8, "Projection,\nposition" if kind == "fundus" else "Projection,\nposition,\nslice attention", light[kind])
+        c.box(26.6, y - 4.4, 11.6, 8.8, "Projection,\nposition" if kind == "fundus" else "Projection,\nposition,\ngated attention", light[kind])
     c.note(18.1, 27.5, "trained on\nunpaired public\ndata, then frozen;\ntokens are stored")
     c.note(5.1, 26.8, "one image\nmay be missing")
 

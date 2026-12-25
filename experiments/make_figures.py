@@ -25,7 +25,7 @@ from evaluation.results import Predictions, load
 from experiments.analyse import CONVENTIONAL, FULL, LEVEL_CUTS, PRIMARY, PUBLISHED, UNPAIRED_ONLY
 from experiments.late_fusion import SOURCES, WEIGHTS
 from experiments.make_tables import CONDITION_NAMES, CURVE_NAMES, METRIC_NAMES, NAMES, SET_NAMES, TASKS, Results
-from experiments.run_experiments import CURVES, FRACTIONS, GROUPS
+from experiments.run_experiments import CURVES, FRACTIONS, GROUPS, START_FRACTIONS
 from utils.config import config_from_args, resolve
 
 INK, MUTED, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
@@ -51,6 +51,7 @@ plt.rcParams.update({
 DOT = {"marker": "o", "markersize": 6, "markeredgecolor": "white", "markeredgewidth": 1.0}
 HOLLOW = {"markerfacecolor": "white", "markeredgewidth": 1.2, "markersize": 5}
 DOTTED = (0, (1, 1.1))  # RetinaHMF-Net without paired training eyes, or with other cuts between the DR levels
+CLEAR = {"frameon": True, "framealpha": 1, "edgecolor": "none"}  # a legend on white, so that no line crosses its text
 DASHED = {"color": MUTED, "linewidth": 0.8, "linestyle": (0, (4, 3)), "zorder": 1}  # reference lines only
 
 
@@ -98,7 +99,7 @@ def diagnosis(cfg: dict, r: Results) -> plt.Figure | None:
         axes[0].plot(grid, mean_roc(dme[n].labelled(), grid), label=f"{name} ({r.row(n, 'dme', 'auroc')['estimate']:.3f})", **style)
     axes[0].plot([0, 1], [0, 1], **DASHED)
     axes[0].set(xlabel="1 \u2212 specificity", ylabel="Sensitivity", title="(a) DME, ROC curve", xlim=(-0.01, 1), ylim=(0, 1.02))
-    axes[0].legend(loc="lower right", title="AUROC", title_fontsize=7.5, handlelength=1.4, frameon=True, framealpha=1, edgecolor="none")
+    axes[0].legend(loc="lower right", title="AUROC", title_fontsize=7.5, handlelength=1.4, **CLEAR)
     for ax, (n, pred), letter in zip(axes[1:], dr.items(), "bcd"):
         confusion(ax, pred.labelled(), DR_CLASSES)
         ax.set_title(f"({letter}) {runs[n]}")
@@ -122,14 +123,10 @@ METHODS = {
 }
 
 
-def efficiency(cfg: dict, r: Results) -> plt.Figure | None:
-    """Performance against the share of the paired training patients: other training data above, other fusion methods below.
-
-    A point is drawn when all of its seeds are finished.
-    """
+def draw_efficiency(r: Results, curves: dict[str, dict], extra: Callable | None = None) -> plt.Figure | None:
+    """Performance against the share of the paired training patients. A point is drawn when all of its seeds are finished."""
     if not r.has(FULL) or not any(r.has(f"efficiency_retinahmf_{round(100 * f)}") for f in FRACTIONS):
         return None
-
     seeds = max(r.seeds.values(), default=0)
 
     def line(ax, runs: list[tuple[float, str]], task: str, condition: str = "complete", band: bool = False, **style) -> None:
@@ -141,21 +138,34 @@ def efficiency(cfg: dict, r: Results) -> plt.Figure | None:
             ax.fill_between(x, [v["low"] for v in rows], [v["high"] for v in rows], color=style["color"], alpha=0.12, linewidth=0)
         ax.plot(x, [v["estimate"] for v in rows], **(DOT | {"zorder": 3} | style))
 
-    fig = plt.figure(figsize=(TWO, 5.5))
-    for part, curves, words, letters in zip(fig.subfigures(2, 1, height_ratios=[1.12, 1]), (TRAINING, METHODS), ("training data", "fusion methods"), ("ab", "cd")):
-        axes = part.subplots(1, 2)
-        for ax, (task, label), best, letter in zip(axes, TASKS.items(), SOURCES, letters):
-            for curve, style in curves.items():
-                line(ax, [*((f, f"efficiency_{curve}_{round(100 * f)}") for f in FRACTIONS), (1, CURVES[curve][1])], task, band=curve == "retinahmf", label=CURVE_NAMES[curve], **style)
-            if curves is TRAINING:
-                line(ax, [*((f, f"efficiency_retinahmf_{round(100 * f)}") for f in FRACTIONS), (1, FULL)], task, LEVEL_CUTS,
-                     label="RetinaHMF-Net, fitted DR cuts", color=BLUE, linestyle=DOTTED, markeredgecolor=BLUE, **HOLLOW)
-            single = r.row(best, task, PRIMARY[task])
-            if single is not None:
-                ax.plot([0, 100], [single["estimate"]] * 2, label="Better single modality, all pairs", **DASHED)
-            ax.set(xlabel="Paired training patients (%)", ylabel=METRIC_NAMES[PRIMARY[task]], xticks=[0, 10, 25, 50, 100], title=f"({letter}) {label}, {words}")
-        part.legend(*axes[0].get_legend_handles_labels(), loc="outside upper left", ncols=2, handlelength=2.4)
+    fig, axes = plt.subplots(1, 2, figsize=(TWO, 2.75))
+    for ax, (task, label), best, letter in zip(axes, TASKS.items(), SOURCES, "ab"):
+        for curve, style in curves.items():
+            line(ax, [*((f, f"efficiency_{curve}_{round(100 * f)}") for f in FRACTIONS), (1, CURVES[curve][1])], task, band=curve == "retinahmf", label=CURVE_NAMES[curve], **style)
+        if extra is not None:
+            extra(line, ax, task)
+        single = r.row(best, task, PRIMARY[task])
+        if single is not None:
+            ax.plot([0, 100], [single["estimate"]] * 2, label="Better single modality, all pairs", **DASHED)
+        ax.set(xlabel="Paired training patients (%)", ylabel=METRIC_NAMES[PRIMARY[task]], xticks=[0, 10, 25, 50, 100], title=f"({letter}) {label}")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper left", ncols=2, handlelength=2.4)
     return fig
+
+
+def efficiency(cfg: dict, r: Results) -> plt.Figure | None:
+    """RetinaHMF-Net with other training data, and the conventional networks from ImageNet weights and from our encoders."""
+    def extra(line, ax, task: str) -> None:
+        line(ax, [(f, f"start_retinal_{round(100 * f)}") for f in START_FRACTIONS], task, label="Concatenation, end to end from our encoders",
+             color=CONTRAST, linestyle=DOTTED, marker="D", markeredgecolor=CONTRAST, **(HOLLOW | {"markersize": 4.5}))
+        line(ax, [*((f, f"efficiency_retinahmf_{round(100 * f)}") for f in FRACTIONS), (1, FULL)], task, LEVEL_CUTS,
+             label="RetinaHMF-Net, fitted DR cuts", color=BLUE, linestyle=DOTTED, markeredgecolor=BLUE, **HOLLOW)
+
+    return draw_efficiency(r, TRAINING, extra)
+
+
+def fusion_efficiency(cfg: dict, r: Results) -> plt.Figure | None:
+    """RetinaHMF-Net and other fusion methods that learn from the same images."""
+    return draw_efficiency(r, METHODS)
 
 
 # ---------------------------------------------------------------- robustness
@@ -166,7 +176,7 @@ def robustness(cfg: dict, r: Results) -> plt.Figure | None:
     if FULL not in runs:
         return None
     names = list(CONDITION_NAMES)
-    fig, axes = plt.subplots(1, 2, figsize=(TWO, 3.1), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(TWO, 2.75), sharey=True)
     for ax, (task, label) in zip(axes, TASKS.items()):
         for i, n in enumerate(runs):
             rows = [r.row(n, task, PRIMARY[task], condition=c) for c in names]
@@ -216,10 +226,11 @@ def calibration(cfg: dict, r: Results) -> plt.Figure | None:
         low = 1 / pred.prob.shape[2]
         top.plot([low, 1], [low, 1], **DASHED)
         top.set(xlabel="Confidence", ylabel="Accuracy", title=f"({'ab'[column]}) {label}, calibration", ylim=(None, 1.02))
-        top.legend(loc="best", handlelength=1.4)
+        top.legend(loc="best", handlelength=1.4, **CLEAR)
         bottom.set(xlabel="Eyes kept, most certain first (%)", ylabel="Errors among them (%)", title=f"({'cd'[column]}) {label}, risk and coverage")
-        bottom.set_ylim(0, bottom.get_ylim()[1] * 1.35)
-        bottom.legend(loc="upper left", handlelength=1.4)
+        height = bottom.get_ylim()[1] * 1.35
+        bottom.set_ylim(-0.02 * height, height)  # a curve at zero stays visible
+        bottom.legend(loc="upper left", handlelength=1.4, **CLEAR)
     return fig
 
 
@@ -290,7 +301,7 @@ def shortcuts(cfg: dict, r: Results) -> plt.Figure | None:
     t["kind"] = t["cue"].str.split().str[0]
     t["state"] = np.where(t["cue"].str.contains("harmonised"), "after", "before")
     wide = t.pivot_table(index=["label", "dataset", "population", "kind"], columns="state", values="estimate").reset_index()
-    fig, axes = plt.subplots(1, 2, figsize=(TWO, 2.9))
+    fig, axes = plt.subplots(1, 2, figsize=(TWO, 2.45))
     for ax, label in zip(axes, ("any DR", "DME")):
         part = wide[wide["label"] == label].sort_values("before").reset_index(drop=True)
         paired = {"all": "Paired set, all eyes", "mixed block": "Paired set, primary eyes", "wide-field eyes": "Paired set, wide-field eyes"}
@@ -303,7 +314,7 @@ def shortcuts(cfg: dict, r: Results) -> plt.Figure | None:
         ax.plot(part["before"], y, linestyle="none", color=ORANGE, label="As published", **DOT)
         ax.plot(part["after"], y, linestyle="none", color=BLUE, label="Harmonized", **DOT)
         ax.axvline(0.5, **DASHED)
-        ax.set(xlabel="AUROC from the image background alone", title=f"({'ab'[label == 'DME']}) {label[0].upper()}{label[1:]}", xlim=(0.36, 1.0))
+        ax.set(xlabel="AUROC", title=f"({'ab'[label == 'DME']}) {label[0].upper()}{label[1:]}", xlim=(0.36, 1.0))
         ax.set_yticks(y, names)
         ax.set_ylim(-0.6, len(part) - 0.4)
         ax.grid(axis="y", visible=False)
@@ -313,7 +324,7 @@ def shortcuts(cfg: dict, r: Results) -> plt.Figure | None:
 
 
 FIGURES: dict[str, Callable[[dict, Results], plt.Figure | None]] = {
-    "diagnosis": diagnosis, "efficiency": efficiency, "robustness": robustness, "calibration": calibration,
+    "diagnosis": diagnosis, "efficiency": efficiency, "fusion_efficiency": fusion_efficiency, "robustness": robustness, "calibration": calibration,
     "fusion_differences": fusion_differences, "ablation_differences": ablation_differences, "shortcuts": shortcuts,
 }
 

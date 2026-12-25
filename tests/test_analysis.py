@@ -533,5 +533,5 @@ def test_every_figure_is_drawn(cfg):
     r = make_tables.Results(root / "analysis")
     labels = {text.get_text() for text in make_figures.fusion_differences(cfg, r).axes[0].get_yticklabels()}
     assert {make_tables.NAMES[n] for n in (*analyse.SOURCES, *analyse.WEIGHTS, *GROUPS["fusion"], *analyse.PUBLISHED, *analyse.CONVENTIONAL)} <= labels
-    drawn = [{line.get_label() for line in ax.get_lines()} for ax in make_figures.efficiency(cfg, r).findobj(make_figures.plt.Axes)]
-    assert len(drawn) == 4 and set(make_tables.CURVE_NAMES.values()) <= set().union(*drawn)  # every curve, in one of the two rows
+    drawn = [{line.get_label() for line in ax.get_lines()} for draw in (make_figures.efficiency, make_figures.fusion_efficiency) for ax in draw(cfg, r).findobj(make_figures.plt.Axes)]
+    assert len(drawn) == 4 and set(make_tables.CURVE_NAMES.values()) <= set().union(*drawn)  # every curve, in one of the two figures
