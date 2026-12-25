@@ -9,8 +9,8 @@ the GPU driver, new ones take over its runs.
 
 Every run is a set of overrides on configs/default.yaml, so all methods share the folds, the
 stage-1 encoders, the unpaired data, the steps of the joint training and the evaluation code.
-The networks of the group "endtoend" are the exception: they learn from the pixels of the pairs. The
-group "focus" trains a small network on pixels before its fusion; it needs training.anchor once.
+The networks of the groups "endtoend" and "start" are the exception: they learn from the pairs alone, most
+of them from pixels. The group "focus" trains a small network on pixels before its fusion; it needs training.anchor once.
 """
 from __future__ import annotations
 
@@ -45,6 +45,15 @@ NO_TCUF = {"model.fusion": "concat"}
 NO_MMRD = {"train.subset_training": False}                    # the label of a pair trains the joint answer only
 # A conventional network: pairs only, joint answer only, trained from ImageNet weights with the learning rate of stage 1.
 CONVENTIONAL = FAIR | NO_HSL | NO_MMRD | {"train.encoder": "finetune", "model.init": "imagenet", "train.lr_encoder": 1.0e-4}
+# The same network, but from the encoders of stage 1 instead of ImageNet weights: does this better start explain the advantage
+# with few pairs? Planned when all other results were known, but before any result of these runs (docs/retinal_start.md).
+RETINAL = CONVENTIONAL | {"model.fusion": "concat", "model.init": "unimodal"}
+STARTS = {
+    "retinal": RETINAL,                                            # only the start differs from the network "endtoend"
+    "retinal_small_rate": RETINAL | {"train.lr_encoder": 1.0e-5},  # a usual rate for the fine-tuning of trained encoders
+    "retinal_frozen": RETINAL | {"train.encoder": "frozen"},       # the encoders stay as they are, as in all fusion runs
+}
+START_FRACTIONS = (0.1, 0.25)  # where the network from ImageNet weights was significantly worse in at least one task
 EXTERNAL = {"evaluation.external": True}
 SAME_WEIGHTS = {"evaluation.rules": True}                    # other fusion rules on the same trained network
 KEEP_WEIGHTS = {"train.save_checkpoint": True}               # read by explainability/explain.py
@@ -168,6 +177,8 @@ GROUPS: dict[str, dict[str, dict]] = {
         "endtoend_concat": CONVENTIONAL | {"model.fusion": "concat"},
         "endtoend_early": CONVENTIONAL | {"model.fusion": "early"},  # channel stacking needs both images of an eye
     } | curve_points(FROM_PIXELS),
+    "start": {f"start_{label}_{round(100 * f)}": overrides | {"train.paired_fraction": f}
+              for f in START_FRACTIONS for label, overrides in STARTS.items()},
 }
 
 
@@ -177,7 +188,7 @@ def finished(cfg: dict, name: str, seed: int, fold: int) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--groups", nargs="*", default=[g for g in GROUPS if g not in ("endtoend", "focus")], choices=list(GROUPS))
+    parser.add_argument("--groups", nargs="*", default=[g for g in GROUPS if g not in ("endtoend", "start", "focus")], choices=list(GROUPS))
     parser.add_argument("--only", nargs="*", help="run names; overrides --groups")
     parser.add_argument("--seeds", nargs="*", type=int, default=[0, 1, 2])
     parser.add_argument("--minutes", type=float, default=float("inf"), help="do not start new runs after this time")

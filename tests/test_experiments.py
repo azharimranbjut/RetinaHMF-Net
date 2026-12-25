@@ -32,7 +32,17 @@ def test_every_run_is_a_valid_configuration(group):
 def test_one_group_holds_all_runs_that_need_the_whole_gpu():
     cfg = load_config()
     pixels = {name for group in GROUPS.values() for name, overrides in group.items() if apply_overrides(cfg, overrides)["train"]["encoder"] == "finetune"}
-    assert pixels == set(GROUPS["endtoend"]) and len(pixels) == 5
+    assert pixels == set(GROUPS["endtoend"]) | {n for n in GROUPS["start"] if "frozen" not in n} and len(pixels) == 9
+
+
+def test_the_networks_from_the_retinal_encoders_differ_only_in_what_their_names_say():
+    cfg, every = load_config(), GROUPS["endtoend"] | GROUPS["start"]
+    for share in (10, 25):
+        flat = {n: {f"{a}.{b}": v for a, part in apply_overrides(cfg, every[n]).items() if isinstance(part, dict) for b, v in part.items()}
+                for n in (f"efficiency_endtoend_{share}", *(f"start_retinal{k}_{share}" for k in ("", "_small_rate", "_frozen")))}
+        earlier, start, *others = flat.values()
+        assert {k for k in start if start[k] != earlier[k]} == {"model.init"}
+        assert [{k for k in start if start[k] != o[k]} for o in others] == [{"train.lr_encoder"}, {"train.encoder"}]
 
 
 def test_comparison_methods_get_the_same_labels():
